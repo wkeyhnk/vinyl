@@ -1,0 +1,36 @@
+appId: com.vinyl.app
+productName: Vinyl
+electronVersion: "45.5.0+wvcus"
+electronDownload:
+  mirror: "https://github.com/castlabs/electron-releases/releases/download/"
+directories:
+  buildResources: build
+  output: dist
+electronLanguages:
+  - ru-RU
+  - en-US
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+files:
+  - out/**/*
+  - package.json
+  - "!node_modules/**/{README.md,README,readme.md,CHANGELOG.md,LICENSE,LICENSE.txt,*.map}"
+  - "!node_modules/**/{test,tests,__tests__,example,examples,docs}/**"
+asarUnpack:
+  - out/main/sql-wasm.wasm
+  - node_modules/sql.js/dist/sql-wasm.wasm
+linux:
+  category: AudioVideo
+  maintainer: "Vinyl contributors"
+  synopsis: Immersive desktop vinyl music player
+  description: Immersive desktop vinyl music player with local library, lossless audio, synchronized lyrics and online music sources.
+  icon: build/icon.png
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"

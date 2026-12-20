@@ -1,0 +1,3241 @@
+import { t as __t, tTpl as __tTpl } from '../i18n'
+import { create } from 'zustand'
+import {
+  clampEqGain,
+  getBuiltinPresetGains,
+  normalizeEqBands,
+  resolveCrossfadeDurationSec
+} from '../../../shared/audioDsp'
+import {
+  ALL_ONLINE_SOURCES,
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_AUDIO_DSP,
+  DEFAULT_DESKTOP_LYRICS,
+  DEFAULT_PALETTE,
+  type Album,
+  type AlbumShelfResult,
+  type AppSettings,
+  type ArtistDetail,
+  type AudioDspSettings,
+  type AudioQuality,
+  type AuthStatus,
+  type CreatePlaylistResult,
+  type DesktopLyricsSettings,
+  type ExploreFeed,
+  type LastPlaybackSession,
+  type LocalClipInfo,
+  type LocalFolderInfo,
+  type LyricLine,
+  type MusicSource,
+  type OnlineSource,
+  type PaletteTheme,
+  type Playlist,
+  type PlaylistMutationResult,
+  type RepeatMode,
+  type ScanProgressEvent,
+  type SearchResult,
+  type ShelfTab,
+  type SleepTimerMode,
+  type SleepTimerState,
+  type Track,
+  type TurntableDeckStyle,
+  type VinylMaterial
+} from '../../../shared/types'
+import {
+  audioTimeToClipTime,
+  clipTimeToAudioTime
+} from '../clipTimeline'
+import {
+  computeSleepFadeFactor,
+  computeVinylSideInfo,
+  isSideAToSideBTransition,
+  isUniformAlbumQueue
+} from '../../../shared/vinylSide'
+import {
+  VinylAudioEngine,
+  type AudioOutputDeviceInfo,
+  type AudioReactiveLevels
+} from '../audio/audioEngine'
+import { extractPaletteFromUrl } from '../utils/colorExtractor'
+
+export type ActiveView =
+  | 'shelf'
+  | 'albumDetail'
+  | 'playlistDetail'
+  | 'artistDetail'
+  | 'player'
+  | 'search'
+  | 'collage'
+
+export interface ShelfReturnOrigin {
+  itemId: string
+  rect: TransitionRect
+  palette: PaletteTheme
+}
+
+interface SourceSpaceState {
+  shelfTab: ShelfTab
+  shelf: AlbumShelfResult | null
+  expandedHiddenAlbums: boolean
+  playlists: Playlist[]
+  exploreFeed: ExploreFeed | null
+  exploreLoading: boolean
+  exploreSeed: number
+  loading: boolean
+  loaded: boolean
+  scrollLeft: number
+}
+
+const EXPLORE_CACHE_KEY_PREFIX = 'vinyl_explore_cache_v1:'
+
+function readCachedExploreFeed(source: MusicSource): ExploreFeed | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    const raw = window.localStorage.getItem(`${EXPLORE_CACHE_KEY_PREFIX}${source}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as ExploreFeed
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.guessYouLike)) {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeCachedExploreFeed(source: MusicSource, feed: ExploreFeed): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(`${EXPLORE_CACHE_KEY_PREFIX}${source}`, JSON.stringify(feed))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const exploreWarmedThisSession = new Set<MusicSource>()
+
+const createEmptySpace = (source: MusicSource): SourceSpaceState => ({
+  shelfTab: 'albums',
+  shelf: null,
+  expandedHiddenAlbums: false,
+  playlists: [],
+  exploreFeed: readCachedExploreFeed(source),
+  exploreLoading: false,
+  exploreSeed: 0,
+  loading: false,
+  loaded: false,
+  scrollLeft: 0
+})
+
+export interface TransitionRect {
+  left: number
+  top: number
+  width: number
+  height: number
+  /** 'shelf' rotates from 3D tilted sleeve; 'flat' glides between flat sleeves; 'collage' blooms from collage wall */
+  mode?: 'shelf' | 'flat' | 'collage'
+}
+
+export interface OpenDetailOrigin {
+  rect?: TransitionRect
+  palette?: PaletteTheme
+}
+
+interface AppState {
+  // Navigation & Space Isolation
+  activeSource: MusicSource
+  activeView: ActiveView
+  previousView: ActiveView
+  viewStack: ActiveView[]
+  instantUpperReveal: boolean
+  spaces: Record<MusicSource, SourceSpaceState>
+  authStatuses: Record<OnlineSource, AuthStatus>
+  localFolders: LocalFolderInfo[]
+  scanProgress: ScanProgressEvent | null
+
+  // Selected detail context
+  selectedAlbum: Album | null
+  selectedAlbumLoading: boolean
+  selectedPlaylist: Playlist | null
+  selectedPlaylistTracks: Track[]
+  selectedPlaylistLoading: boolean
+  selectedArtist: ArtistDetail | null
+  selectedArtistLoading: boolean
+  artistPalette: PaletteTheme
+  detailPalette: PaletteTheme
+  detailTransitionOrigin: TransitionRect | null
+  playerTransitionOrigin: TransitionRect | null
+  shelfReturnOrigin: ShelfReturnOrigin | null
+  shelfFocusTargetId: string | null
+  shelfFocusNonce: number
+  shelfReturnFirstNonce: number
+
+  // Search (scoped strictly to activeSource)
+  searchKeyword: string
+  searchResult: SearchResult | null
+  searchLoading: boolean
+
+  // Playback
+  queue: Track[]
+  queueIndex: number
+  currentTrack: Track | null
+  playbackOriginTab: ShelfTab
+  isPlaying: boolean
+  currentTime: number
+  duration: number
+  volume: number
+  shuffle: boolean
+  repeatMode: RepeatMode
+  crossAlbumHop: boolean
+  crossAlbumVisitedIds: string[]
+  guessRadioMode: boolean
+  guessRadioSource: MusicSource | null
+  guessMoreLoading: boolean
+  actualQuality: AudioQuality | null
+  streamNotice: string | null
+  streamOffsetSec: number
+  lyricOffsetSec: number
+  lyrics: LyricLine[]
+  showLyrics: boolean
+  showQueueDrawer: boolean
+  playerPalette: PaletteTheme
+  currentMotionCoverUrl: string | null
+  currentMotionCoverAlbumKey: string | null
+  currentClip: LocalClipInfo | null
+  /** True while the old music-video clip is the audible master (its own soundtrack drives playback). */
+  clipPlaybackActive: boolean
+  /** Keeps the clip layer mounted for a short fade-out while vinyl audio fades in */
+  clipFadingOut: boolean
+  toastMessage: string | null
+
+  // Modals & Window State
+  settings: AppSettings
+  showSettings: boolean
+  showSourceHub: boolean
+  playlistPickerTrack: Track | null
+  isFirstRunLogin: boolean
+  sourceHubTab: MusicSource
+  authModalSource: OnlineSource | null
+  isMaximized: boolean
+  isFullscreen: boolean
+  isFullscreenTransitioning: boolean
+  isMiniOpen: boolean
+  isDynamicIslandOpen: boolean
+  isDesktopLyricsOpen: boolean
+  isDesktopLyricsLocked: boolean
+  sleepTimer: SleepTimerState
+  isFlippingSide: boolean
+  flipTargetSide: 'A' | 'B' | null
+  audioOutputDevices: AudioOutputDeviceInfo[]
+
+  // Actions
+  bootstrap: () => Promise<void>
+  setActiveSource: (source: MusicSource) => Promise<void>
+  setShelfTab: (tab: ShelfTab) => void
+  toggleExpandHiddenAlbums: () => void
+  loadExploreFeed: (
+    source?: MusicSource,
+    forceRefresh?: boolean,
+    options?: { silent?: boolean }
+  ) => Promise<void>
+  loadMoreGuessYouLike: (appendToQueue?: boolean) => Promise<Track[]>
+  startGuessYouLikeRadio: (startIndex?: number) => Promise<void>
+  refreshSource: (source: MusicSource) => Promise<void>
+  refreshAuthStatuses: () => Promise<void>
+  refreshLocalFolders: () => Promise<void>
+  pickAndAddLocalFolder: () => Promise<boolean>
+  removeLocalFolder: (path: string) => Promise<void>
+  rescanLocalFolders: () => Promise<void>
+  createLocalPlaylist: (title: string) => Promise<void>
+
+  // Navigation
+  openAlbum: (album: Album, origin?: OpenDetailOrigin) => Promise<void>
+  openPlaylist: (playlist: Playlist, origin?: OpenDetailOrigin) => Promise<void>
+  openArtist: (
+    source: MusicSource,
+    artistName: string,
+    hintId?: string,
+    initialPalette?: PaletteTheme
+  ) => Promise<void>
+  clearDetailTransitionOrigin: () => void
+  clearPlayerTransitionOrigin: () => void
+  clearShelfReturnOrigin: () => void
+  setShelfScrollLeft: (scrollLeft: number) => void
+  openPlayerView: () => void
+  openSearchView: (initialKeyword?: string) => void
+  openCollageView: () => void
+  goBack: () => void
+  goToShelf: () => void
+  focusFirstAlbumOnShelf: () => void
+  focusPlayingAlbumOnShelf: () => void
+
+  // Search
+  runSearch: (keyword: string) => Promise<void>
+
+  // Playback Controls
+  playTrackList: (
+    tracks: Track[],
+    startIndex?: number,
+    openPlayer?: boolean,
+    preserveCrossAlbumHop?: boolean,
+    transitionOpts?: { crossfadeSec?: number; suppressNeedleSfx?: boolean }
+  ) => Promise<void>
+  playInsertedTrack: (track: Track) => Promise<void>
+  playTrackNext: (track: Track) => void
+  addTrackToQueue: (track: Track) => void
+  startCrossAlbumHop: (album: Album, tracks?: Track[], openPlayer?: boolean) => Promise<void>
+  playNextRandomAlbumTrack: (openPlayer?: boolean) => Promise<void>
+  togglePlayPause: () => Promise<void>
+  playNext: (isManualSkip?: boolean) => Promise<void>
+  playPrev: () => Promise<void>
+  seekTo: (timeSec: number) => void
+  setVolume: (vol: number) => void
+  syncClipPlaybackTime: (time: number, duration: number) => void
+  handleClipEnded: () => void
+  enterClipPlaybackIfAvailable: () => void
+  leaveClipPlayback: () => void
+  fallbackFromClipError: () => void
+  toggleShuffle: () => void
+  cycleRepeatMode: () => void
+  adjustLyricOffset: (deltaSec: number) => void
+  resetLyricOffset: () => void
+  cyclePlaybackMode: () => void
+  toggleLikeTrack: (track: Track) => Promise<void>
+  toggleCollectAlbum: (album: Album) => Promise<void>
+  openPlaylistPicker: (track: Track) => void
+  closePlaylistPicker: () => void
+  addTrackToPlaylist: (playlist: Playlist, track: Track) => Promise<PlaylistMutationResult>
+  createPlaylistForSource: (
+    source: MusicSource,
+    title: string,
+    trackToAdd?: Track | null
+  ) => Promise<CreatePlaylistResult>
+  setVinylMaterial: (material: VinylMaterial) => Promise<void>
+  setDeckStyle: (deckStyle: TurntableDeckStyle) => Promise<void>
+  setAbSideFlipEnabled: (enabled: boolean) => Promise<void>
+  triggerManualSideFlip: () => Promise<void>
+  setAudioQuality: (quality: AudioQuality) => Promise<void>
+  updateAudioDsp: (partial: Partial<AudioDspSettings>) => Promise<void>
+  selectEqPreset: (presetId: string) => Promise<void>
+  setEqBandGain: (bandIndex: number, db: number) => Promise<void>
+  saveCustomEqPreset: (name: string) => Promise<void>
+  deleteCustomEqPreset: (id: string) => Promise<void>
+  refreshAudioOutputDevices: () => Promise<void>
+  setAudioOutputDevice: (deviceId: string) => Promise<void>
+  setSleepTimer: (mode: SleepTimerMode, minutes?: number) => void
+  cancelSleepTimer: () => void
+  toggleDesktopLyrics: () => Promise<void>
+  setDesktopLyricsLocked: (locked: boolean) => Promise<void>
+  updateDesktopLyricsSettings: (partial: Partial<DesktopLyricsSettings>) => Promise<void>
+  previewSettings: (partial: Partial<AppSettings>) => void
+  updateSettings: (partial: Partial<AppSettings>) => Promise<void>
+  toggleLyrics: () => void
+  toggleLyricTranslation: () => Promise<void>
+  setShowQueueDrawer: (open: boolean) => void
+
+  // Modals
+  setShowSettings: (open: boolean) => void
+  openSourceHub: (tab?: MusicSource) => void
+  closeSourceHub: () => void
+  setSourceHubTab: (tab: MusicSource) => void
+  setAuthModalSource: (source: OnlineSource | null) => void
+  toggleFullscreen: () => Promise<void>
+  showToast: (msg: string) => void
+}
+
+let audioEngine: VinylAudioEngine | null = null
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let autoSkipTimer: ReturnType<typeof setTimeout> | null = null
+let sleepTimerInterval: ReturnType<typeof setInterval> | null = null
+let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
+let lastPlaybackPersistTs = 0
+let restoredAudioPending = false
+let consecutiveAutoSkips = 0
+let guessAutoAppendPlayCount = 0
+let guessRadioAdvanceCount = 0
+let lastSkipDirection: 1 | -1 = 1
+let lastLyricsSnapshotSync = 0
+
+const LAST_PLAYBACK_STORAGE_KEY = 'vinyl_last_playback_v1'
+const MAX_LYRICS_MEM_CACHE = 24
+const rendererLyricsCache = new Map<string, LyricLine[]>()
+
+function lyricsCacheKey(track: Track): string {
+  return `${track.source}::${track.id}`
+}
+
+function putLyricsCache(track: Track, lines: LyricLine[]): void {
+  const key = lyricsCacheKey(track)
+  if (rendererLyricsCache.size >= MAX_LYRICS_MEM_CACHE && !rendererLyricsCache.has(key)) {
+    const oldest = rendererLyricsCache.keys().next().value
+    if (oldest) rendererLyricsCache.delete(oldest)
+  }
+  rendererLyricsCache.set(key, lines)
+}
+
+function prefetchNeighborLyrics(queue: Track[], currentIdx: number): void {
+  if (!window.vinylAPI || queue.length <= 1) return
+  const neighbors: Track[] = []
+  if (currentIdx + 1 < queue.length) neighbors.push(queue[currentIdx + 1])
+  if (currentIdx - 1 >= 0) neighbors.push(queue[currentIdx - 1])
+  for (const nb of neighbors) {
+    if (!nb || rendererLyricsCache.has(lyricsCacheKey(nb))) continue
+    void window.vinylAPI
+      .getLyrics(nb, false)
+      .then((res) => {
+        if (res?.lines && res.lines.length > 0) {
+          putLyricsCache(nb, res.lines)
+        }
+      })
+      .catch(() => {})
+  }
+}
+
+function pushViewStack(stack: ActiveView[], from: ActiveView, to: ActiveView): ActiveView[] {
+  if (from === to) return stack
+  if (to === 'collage') return ['shelf']
+  return [...stack, from]
+}
+
+function buildPersistablePlayback(state: AppState): LastPlaybackSession | null {
+  if (!state.currentTrack || state.queue.length === 0) return null
+  const MAX_SAVED_QUEUE = 80
+  let savedQueue = state.queue
+  let savedIdx = Math.max(0, Math.min(state.queue.length - 1, state.queueIndex))
+  if (state.queue.length > MAX_SAVED_QUEUE) {
+    const start = Math.max(
+      0,
+      Math.min(state.queue.length - MAX_SAVED_QUEUE, savedIdx - Math.floor(MAX_SAVED_QUEUE / 2))
+    )
+    savedQueue = state.queue.slice(start, start + MAX_SAVED_QUEUE)
+    savedIdx = savedIdx - start
+  }
+  const persistedTime =
+    state.clipPlaybackActive && state.currentClip
+      ? clipTimeToAudioTime(state.currentClip, state.currentTime)
+      : state.currentTime
+  return {
+    queue: savedQueue,
+    queueIndex: savedIdx,
+    currentTime: Math.max(0, Math.floor(persistedTime)),
+    volume: state.volume,
+    shuffle: state.shuffle,
+    repeatMode: state.repeatMode,
+    playbackOriginTab: state.playbackOriginTab,
+    crossAlbumHop: state.crossAlbumHop
+  }
+}
+
+let lastLocalPlaybackPersistTs = 0
+
+function persistPlaybackSession(state: AppState, immediate = false): void {
+  const payload = buildPersistablePlayback(state)
+  if (!payload) return
+  const now = performance.now()
+  if (immediate || now - lastLocalPlaybackPersistTs >= 5000) {
+    lastLocalPlaybackPersistTs = now
+    try {
+      localStorage.setItem(LAST_PLAYBACK_STORAGE_KEY, JSON.stringify(payload))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  // Avoid flushing full SQLite DB to disk every 4s during background playback
+  if (!immediate && now - lastPlaybackPersistTs < 20000) return
+  lastPlaybackPersistTs = now
+  if (window.vinylAPI) {
+    void window.vinylAPI.saveSettings({ lastPlayback: payload })
+  }
+}
+
+function cleanErrorMessage(raw: string): string {
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '').trim()
+}
+
+const LYRIC_OFFSET_STORAGE_KEY = 'vinyl-lyric-offsets-v1'
+
+function loadTrackLyricOffset(track: Track | null): number {
+  if (!track) return 0
+  try {
+    const raw = localStorage.getItem(LYRIC_OFFSET_STORAGE_KEY)
+    if (!raw) return 0
+    const map = JSON.parse(raw) as Record<string, number>
+    const val = map[`${track.source}:${track.id}`]
+    return typeof val === 'number' && Number.isFinite(val) ? Math.max(-15, Math.min(15, val)) : 0
+  } catch {
+    return 0
+  }
+}
+
+function saveTrackLyricOffset(track: Track | null, offsetSec: number): void {
+  if (!track) return
+  try {
+    const raw = localStorage.getItem(LYRIC_OFFSET_STORAGE_KEY)
+    const map: Record<string, number> = raw ? (JSON.parse(raw) as Record<string, number>) : {}
+    const key = `${track.source}:${track.id}`
+    if (Math.abs(offsetSec) < 0.005) {
+      delete map[key]
+    } else {
+      map[key] = Math.round(offsetSec * 100) / 100
+    }
+    localStorage.setItem(LYRIC_OFFSET_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getAudioReactiveLevels(now: number): AudioReactiveLevels {
+  if (!audioEngine) {
+    return { bass: 0, mid: 0, treble: 0, beat: 0, energy: 0, active: false }
+  }
+  return audioEngine.getReactiveLevels(now)
+}
+
+/** Reads hardware-locked playback timestamp directly from HTMLAudioElement + preview/user lyric offset */
+export function getExactLyricClock(fallbackTime: number): {
+  time: number
+  paused: boolean
+  buffering: boolean
+  live: boolean
+} {
+  const state = useAppStore.getState()
+  if (state.clipPlaybackActive) {
+    if (clipPlaybackController) {
+      const clipTime = clipPlaybackController.getTime()
+      if (Number.isFinite(clipTime)) {
+        return {
+          time: Math.max(0, clipTime),
+          paused: clipPlaybackController.isPaused(),
+          buffering: clipPlaybackController.isBuffering(),
+          live: true
+        }
+      }
+    }
+    return {
+      time: Math.max(0, fallbackTime),
+      paused: !state.isPlaying,
+      buffering: false,
+      live: false
+    }
+  }
+  const totalOffset = (state.streamOffsetSec || 0) + (state.lyricOffsetSec || 0)
+  if (!audioEngine || restoredAudioPending) {
+    return {
+      time: Math.max(0, fallbackTime + totalOffset),
+      paused: !state.isPlaying,
+      buffering: false,
+      live: false
+    }
+  }
+  const clk = audioEngine.getPreciseClock()
+  if (clk.switching) {
+    return {
+      time: Math.max(0, totalOffset),
+      paused: true,
+      buffering: true,
+      live: true
+    }
+  }
+  return {
+    time: Math.max(0, clk.time + totalOffset),
+    paused: clk.paused,
+    buffering: clk.buffering,
+    live: true
+  }
+}
+let lastSnapshotSync = 0
+
+function syncMiniSnapshot(state: AppState, force = false): void {
+  const now = Date.now()
+  const minInterval = state.isMiniOpen || state.isDynamicIslandOpen ? 500 : 5000
+  if (force || now - lastSnapshotSync >= minInterval) {
+    lastSnapshotSync = now
+    window.vinylAPI?.syncPlayerSnapshot({
+      track: state.currentTrack,
+      isPlaying: state.isPlaying,
+      currentTime: state.currentTime,
+      duration: state.duration,
+      vinylMaterial: state.settings.vinylMaterial,
+      palette: state.playerPalette
+    })
+  }
+}
+
+function syncDesktopLyricsSnapshot(state: AppState, force = false): void {
+  if (!state.isDesktopLyricsOpen && !force) return
+  const now = Date.now()
+  if (!force && now - lastLyricsSnapshotSync < 360) return
+  lastLyricsSnapshotSync = now
+  window.vinylAPI?.syncDesktopLyricsSnapshot({
+    track: state.currentTrack,
+    isPlaying: state.isPlaying,
+    currentTime: state.currentTime,
+    duration: state.duration,
+    syncedAt: now,
+    lines: state.lyrics,
+    lyricOffsetSec: state.lyricOffsetSec,
+    streamOffsetSec: state.streamOffsetSec,
+    palette: state.playerPalette,
+    settings: state.settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS
+  })
+}
+
+export interface ClipPlaybackController {
+  play: (fadeSec?: number) => Promise<void> | void
+  pause: () => void
+  seek: (time: number) => void
+  getTime: () => number
+  isPaused: () => boolean
+  isBuffering: () => boolean
+}
+
+let clipFadeOutTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearClipFadeOutTimer(): void {
+  if (clipFadeOutTimer) {
+    clearTimeout(clipFadeOutTimer)
+    clipFadeOutTimer = null
+  }
+}
+
+let clipPlaybackController: ClipPlaybackController | null = null
+
+export function registerClipPlaybackController(controller: ClipPlaybackController): void {
+  clipPlaybackController = controller
+}
+
+export function unregisterClipPlaybackController(controller: ClipPlaybackController): void {
+  if (clipPlaybackController === controller) clipPlaybackController = null
+}
+
+async function ensureLibraryAudioReady(track: Track): Promise<boolean> {
+  if (audioEngine?.hasActiveTrack(track.id)) return true
+  if (!window.vinylAPI) return false
+  const res = await window.vinylAPI.resolveStream(track, useAppStore.getState().settings.audioQuality)
+  if (!res?.url || useAppStore.getState().currentTrack?.id !== track.id) return false
+  await audioEngine?.loadAndPlay(track, res.url, { suppressPlayback: true })
+  useAppStore.setState({
+    actualQuality: res.actualQuality,
+    streamNotice: res.notice ?? null,
+    streamOffsetSec: res.previewStartSec ?? 0
+  })
+  return true
+}
+
+async function resumeLibraryAudioForTrack(
+  track: Track,
+  timeSec: number,
+  shouldPlay: boolean,
+  fadeSec = 0.38
+): Promise<void> {
+  try {
+    const ready = await ensureLibraryAudioReady(track)
+    if (!ready) return
+    if (useAppStore.getState().currentTrack?.id === track.id && !useAppStore.getState().clipPlaybackActive) {
+      await audioEngine?.resumeFromClip(timeSec, shouldPlay, fadeSec)
+    }
+  } catch {
+    useAppStore.setState({ isPlaying: false })
+    useAppStore.getState().showToast(__t("Track resume playback failed"))
+  }
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  activeSource: 'local',
+  activeView: 'shelf',
+  previousView: 'shelf',
+  viewStack: [],
+  instantUpperReveal: false,
+  spaces: {
+    local: createEmptySpace('local'),
+    yandex: createEmptySpace('yandex'),
+    youtube: createEmptySpace('youtube'),
+    spotify: createEmptySpace('spotify'),
+    soundcloud: createEmptySpace('soundcloud'),
+    custom: createEmptySpace('custom')
+  },
+  authStatuses: {
+    yandex: { source: 'yandex', loggedIn: false },
+    youtube: { source: 'youtube', loggedIn: false },
+    spotify: { source: 'spotify', loggedIn: false },
+    soundcloud: { source: 'soundcloud', loggedIn: false },
+    custom: { source: 'custom', loggedIn: false }
+  },
+  localFolders: [],
+  scanProgress: null,
+
+  selectedAlbum: null,
+  selectedAlbumLoading: false,
+  selectedPlaylist: null,
+  selectedPlaylistTracks: [],
+  selectedPlaylistLoading: false,
+  selectedArtist: null,
+  selectedArtistLoading: false,
+  artistPalette: DEFAULT_PALETTE,
+  detailPalette: DEFAULT_PALETTE,
+  detailTransitionOrigin: null,
+  playerTransitionOrigin: null,
+  shelfReturnOrigin: null,
+  shelfFocusTargetId: null,
+  shelfFocusNonce: 0,
+  shelfReturnFirstNonce: 0,
+
+  searchKeyword: '',
+  searchResult: null,
+  searchLoading: false,
+
+  queue: [],
+  queueIndex: -1,
+  currentTrack: null,
+  playbackOriginTab: 'albums',
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  volume: 0.85,
+  shuffle: false,
+  repeatMode: 'all',
+  crossAlbumHop: false,
+  crossAlbumVisitedIds: [],
+  guessRadioMode: false,
+  guessRadioSource: null,
+  guessMoreLoading: false,
+  actualQuality: null,
+  streamNotice: null,
+  streamOffsetSec: 0,
+  lyricOffsetSec: 0,
+  lyrics: [],
+  showLyrics: false,
+  showQueueDrawer: false,
+  playerPalette: DEFAULT_PALETTE,
+  currentMotionCoverUrl: null,
+  currentMotionCoverAlbumKey: null,
+  currentClip: null,
+  clipPlaybackActive: false,
+  clipFadingOut: false,
+  toastMessage: null,
+
+  settings: DEFAULT_APP_SETTINGS,
+  showSettings: false,
+  showSourceHub: false,
+  playlistPickerTrack: null,
+  isFirstRunLogin: false,
+  sourceHubTab: 'yandex',
+  authModalSource: null,
+  isMaximized: false,
+  isFullscreen: false,
+  isFullscreenTransitioning: false,
+  isMiniOpen: false,
+  isDynamicIslandOpen: false,
+  isDesktopLyricsOpen: false,
+  isDesktopLyricsLocked: false,
+  sleepTimer: { mode: 'off', endsAt: null, remainingSec: 0, label: '' },
+  isFlippingSide: false,
+  flipTargetSide: null,
+  audioOutputDevices: [{ deviceId: 'default', label: __t("System default audio output") }],
+
+  showToast: (msg: string) => {
+    if (toastTimer) clearTimeout(toastTimer)
+    set({ toastMessage: msg })
+    toastTimer = setTimeout(() => set({ toastMessage: null }), 3200)
+  },
+
+  bootstrap: async () => {
+    if (!audioEngine) {
+      audioEngine = new VinylAudioEngine({
+        onTimeUpdate: (currentTime, duration) => {
+          set({ currentTime, duration })
+          const st = get()
+          syncMiniSnapshot(st, false)
+          persistPlaybackSession(st, false)
+        },
+        onEnded: () => {
+          const st = get()
+          if (st.sleepTimer.mode === 'end_of_track') {
+            audioEngine?.pause()
+            st.cancelSleepTimer()
+            st.showToast(__t("After playing this song, the sleep timer has automatically paused by gently raising the tone arm."))
+            return
+          }
+          if (
+            st.sleepTimer.mode === 'end_of_album' &&
+            (st.queue.length === 0 || st.queueIndex >= st.queue.length - 1)
+          ) {
+            audioEngine?.pause()
+            st.cancelSleepTimer()
+            st.showToast(__t("This album has been played and the sleep timer has been paused for you."))
+            return
+          }
+          if (st.repeatMode === 'one' && st.currentTrack) {
+            audioEngine?.seek(0)
+            void audioEngine?.play()
+          } else {
+            void st.playNext(false)
+          }
+        },
+        onCrossfadeApproach: () => {
+          const st = get()
+          if (
+            st.repeatMode === 'one' ||
+            st.sleepTimer.mode === 'end_of_track' ||
+            st.isFlippingSide
+          ) {
+            return
+          }
+          const dsp = st.settings.audioDsp ?? DEFAULT_AUDIO_DSP
+          const isSeqAlbum =
+            isUniformAlbumQueue(st.queue) && !st.shuffle && !st.crossAlbumHop && !st.guessRadioMode
+          const fadeSec = resolveCrossfadeDurationSec({
+            dsp,
+            isSequentialAlbum: isSeqAlbum,
+            isManualSkip: false
+          })
+          if (fadeSec <= 0) return
+
+          // Never crossfade across Side A -> Side B flip boundary when ceremony is enabled
+          const nextIdx = st.queueIndex + 1
+          if (
+            st.settings.abSideFlipEnabled !== false &&
+            isSideAToSideBTransition(
+              st.queue,
+              st.queueIndex,
+              nextIdx,
+              st.playbackOriginTab,
+              st.shuffle
+            )
+          ) {
+            return
+          }
+          if (st.sleepTimer.mode === 'end_of_album' && nextIdx >= st.queue.length) {
+            return
+          }
+          void st.playNext(false)
+        },
+        onPlayStateChange: (isPlaying) => {
+          set({ isPlaying })
+          const st = get()
+          syncMiniSnapshot(st, true)
+          if (!isPlaying) persistPlaybackSession(st, true)
+        },
+        onError: (msg) => {
+          get().showToast(msg)
+        },
+        onRemotePlay: () => {
+          const st = get()
+          if (!st.isPlaying) {
+            void st.togglePlayPause()
+          }
+        },
+        onRemotePause: () => {
+          const st = get()
+          if (st.isPlaying) {
+            audioEngine?.pause()
+          }
+        },
+        onRemotePrev: () => {
+          void get().playPrev()
+        },
+        onRemoteNext: () => {
+          void get().playNext()
+        },
+        onPlayThresholdReached: (track) => {
+          void window.vinylAPI?.recordPlay(track.source, track.id)
+          const st = get()
+          const targetSource = st.guessRadioMode && st.guessRadioSource ? st.guessRadioSource : st.activeSource
+          const curFeed = st.spaces[targetSource]?.exploreFeed
+          if (!curFeed || curFeed.guessYouLike.length >= 150) return
+          guessAutoAppendPlayCount += 1
+          const triggerEvery = st.guessRadioMode ? 2 : 3
+          if (guessAutoAppendPlayCount >= triggerEvery) {
+            guessAutoAppendPlayCount = 0
+            void get().loadMoreGuessYouLike(st.guessRadioMode)
+          }
+        }
+      })
+    }
+
+    if (!window.vinylAPI) return
+
+    const [
+      settings,
+      isMaximized,
+      isFullscreen,
+      isMiniOpen,
+      isDynamicIslandOpen,
+      isDesktopLyricsOpen,
+      isDesktopLyricsLocked
+    ] = await Promise.all([
+      window.vinylAPI.getSettings(),
+      window.vinylAPI.isWindowMaximized(),
+      window.vinylAPI.isWindowFullscreen(),
+      window.vinylAPI.isMiniWidgetOpen(),
+      window.vinylAPI.isDynamicIslandOpen(),
+      window.vinylAPI.isDesktopLyricsOpen(),
+      window.vinylAPI.isDesktopLyricsLocked()
+    ])
+    audioEngine.updateSfxSettings(settings.sfx)
+    audioEngine.updateDspSettings(settings.audioDsp ?? DEFAULT_AUDIO_DSP)
+    set({
+      settings,
+      isMaximized,
+      isFullscreen,
+      isMiniOpen,
+      isDynamicIslandOpen,
+      isDesktopLyricsOpen,
+      isDesktopLyricsLocked
+    })
+    void get().refreshAudioOutputDevices()
+    if (navigator.mediaDevices?.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => {
+        void get().refreshAudioOutputDevices()
+      })
+    }
+
+    // Persist playback position cleanly right before window closes
+    window.addEventListener('beforeunload', () => {
+      persistPlaybackSession(get(), true)
+    })
+
+    // Restore last playback session (track, queue, position, volume, modes, palette & lyrics)
+    let savedSession: LastPlaybackSession | null = settings.lastPlayback ?? null
+    if (!savedSession) {
+      try {
+        const raw = localStorage.getItem(LAST_PLAYBACK_STORAGE_KEY)
+        if (raw) savedSession = JSON.parse(raw) as LastPlaybackSession
+      } catch {
+        savedSession = null
+      }
+    }
+    if (savedSession && Array.isArray(savedSession.queue) && savedSession.queue.length > 0) {
+      const safeIdx = Math.max(0, Math.min(savedSession.queue.length - 1, savedSession.queueIndex || 0))
+      const restoredTrack = savedSession.queue[safeIdx]
+      const restoredVol =
+        typeof savedSession.volume === 'number'
+          ? Math.max(0, Math.min(1, savedSession.volume))
+          : 0.85
+      const restoredTime = Math.max(
+        0,
+        Math.min(restoredTrack.duration || 9999, savedSession.currentTime || 0)
+      )
+      audioEngine.setVolume(restoredVol)
+      restoredAudioPending = true
+      set({
+        queue: savedSession.queue,
+        queueIndex: safeIdx,
+        currentTrack: restoredTrack,
+        currentTime: restoredTime,
+        duration: restoredTrack.duration || 0,
+        volume: restoredVol,
+        shuffle: Boolean(savedSession.shuffle),
+        repeatMode: savedSession.repeatMode ?? 'all',
+        playbackOriginTab: savedSession.playbackOriginTab ?? 'albums',
+        crossAlbumHop: Boolean(savedSession.crossAlbumHop),
+        crossAlbumVisitedIds: savedSession.crossAlbumHop ? [restoredTrack.albumId] : [],
+        isPlaying: false,
+        currentClip: null
+      })
+      if (window.vinylAPI?.getLocalClip) {
+        const restoredClipKey = `${restoredTrack.source}::${restoredTrack.id}`
+        void window.vinylAPI
+          .getLocalClip(restoredTrack.id)
+          .then((clip) => {
+            const cur = get().currentTrack
+            if (cur && `${cur.source}::${cur.id}` === restoredClipKey) {
+              set({ currentClip: clip })
+            }
+          })
+          .catch(() => {})
+      }
+      void extractPaletteFromUrl(restoredTrack.coverUrl).then((palette) => {
+        if (get().currentTrack?.id === restoredTrack.id) {
+          set({ playerPalette: palette })
+          syncMiniSnapshot(get(), true)
+        }
+      })
+      void window.vinylAPI.getLyrics(restoredTrack).then((res) => {
+        if (get().currentTrack?.id === restoredTrack.id) {
+          set({ lyrics: res.lines })
+        }
+      })
+      const restoredAlbumKey = `${restoredTrack.source}::${restoredTrack.albumId}`
+      set({ currentMotionCoverAlbumKey: restoredAlbumKey, currentMotionCoverUrl: null })
+      if (restoredTrack.albumTitle) {
+        void window.vinylAPI
+          .getMotionCover(restoredTrack.albumTitle, restoredTrack.artist, {
+            source: restoredTrack.source,
+            albumId: restoredTrack.albumId,
+            trackId: restoredTrack.id,
+            trackTitle: restoredTrack.title,
+            coverUrl: restoredTrack.coverUrl
+          })
+          .then((motionUrl) => {
+            const cur = get().currentTrack
+            if (cur && `${cur.source}::${cur.albumId}` === restoredAlbumKey) {
+              set({ currentMotionCoverUrl: motionUrl })
+            }
+          })
+          .catch(() => {})
+      }
+    }
+
+    window.vinylAPI.onMaximizedChanged((val) => set({ isMaximized: val }))
+    window.vinylAPI.onFullscreenChanged((val) => set({ isFullscreen: val }))
+    window.vinylAPI.onMiniVisibilityChanged((val) => set({ isMiniOpen: val }))
+    window.vinylAPI.onDynamicIslandVisibilityChanged((val) => {
+      set({ isDynamicIslandOpen: val })
+      if (val) syncMiniSnapshot(get(), true)
+    })
+    window.vinylAPI.onRemoteSeek((sec) => {
+      get().seekTo(sec)
+    })
+    window.vinylAPI.onDesktopLyricsVisibilityChanged((val) => {
+      set({ isDesktopLyricsOpen: val })
+      if (val) syncDesktopLyricsSnapshot(get(), true)
+    })
+    window.vinylAPI.onDesktopLyricsLockChanged((locked) => {
+      set((s) => ({
+        isDesktopLyricsLocked: locked,
+        settings: {
+          ...s.settings,
+          desktopLyrics: {
+            ...(s.settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS),
+            locked
+          }
+        }
+      }))
+    })
+    window.vinylAPI.onDesktopLyricsSettingsUpdated((dlSettings) => {
+      set((s) => ({
+        isDesktopLyricsLocked: Boolean(dlSettings.locked),
+        settings: {
+          ...s.settings,
+          desktopLyrics: dlSettings
+        }
+      }))
+    })
+    window.vinylAPI.onScanProgress((ev) => {
+      set({ scanProgress: ev.done ? null : ev })
+    })
+    window.vinylAPI.onLibraryChanged((source) => {
+      if (source === 'local') {
+        void get().refreshLocalFolders()
+      }
+      void get().refreshAuthStatuses()
+      void get().refreshSource(source)
+    })
+    window.vinylAPI.onRemoteCommand((cmd) => {
+      if (cmd === 'toggle') void get().togglePlayPause()
+      else if (cmd === 'play') {
+        if (!get().isPlaying) void get().togglePlayPause()
+      } else if (cmd === 'pause') {
+        if (get().isPlaying) audioEngine?.pause()
+      } else if (cmd === 'next') void get().playNext()
+      else if (cmd === 'prev') void get().playPrev()
+      else if (cmd === 'toggleLike') {
+        const cur = get().currentTrack
+        if (cur) void get().toggleLikeTrack(cur)
+      } else if (cmd === 'openPlayer') {
+        if (get().currentTrack) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
+          get().openPlayerView()
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
+        }
+      } else if (cmd === 'openAlbum') {
+        const cur = get().currentTrack
+        if (cur) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
+          const sp = get().spaces[cur.source]
+          const existing = [
+            ...(sp?.shelf?.visibleAlbums ?? []),
+            ...(sp?.shelf?.hiddenAlbums ?? [])
+          ].find((a) => a.id === cur.albumId)
+          void get().openAlbum(
+            existing ?? {
+              id: cur.albumId,
+              source: cur.source,
+              title: cur.albumTitle,
+              artist: cur.artist,
+              coverUrl: cur.coverUrl,
+              year: cur.year,
+              trackCount: 0,
+              totalPlayCount: 0,
+              collectedTrackCount: 0
+            }
+          )
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
+        }
+      } else if (cmd === 'openArtist') {
+        const cur = get().currentTrack
+        if (cur) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
+          const primaryArtist = cur.artist.split(/\s*(?:\/|&|,|、)\s*/)[0]?.trim() || cur.artist
+          let hintMid: string | undefined = cur.extra?.artistId || undefined
+          for (const pair of (cur.extra?.singerMids ?? '').split('|')) {
+            const sep = pair.lastIndexOf(':')
+            if (sep > 0) {
+              const name = pair.slice(0, sep).trim().toLowerCase()
+              if (name === primaryArtist.toLowerCase()) {
+                hintMid = pair.slice(sep + 1).trim()
+                break
+              }
+            }
+          }
+          void get().openArtist(cur.source, primaryArtist, hintMid, get().playerPalette)
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
+        }
+      }
+    })
+
+    await Promise.all([get().refreshLocalFolders(), get().refreshAuthStatuses()])
+
+    // Restore last used source (or first logged-in online source if local has no folders yet)
+    const { localFolders, authStatuses } = get()
+    const hasAnyConnectedSource =
+      localFolders.length > 0 ||
+      ALL_ONLINE_SOURCES.some((src) => Boolean(authStatuses[src]?.loggedIn))
+
+    const validLastSource: MusicSource = settings.lastSource && (settings.lastSource === 'local' || ALL_ONLINE_SOURCES.includes(settings.lastSource as OnlineSource)) ? settings.lastSource : 'local'
+    let initialSource: MusicSource = validLastSource
+    if (!settings.lastSource && localFolders.length === 0) {
+      const firstLoggedIn = ALL_ONLINE_SOURCES.find((src) => authStatuses[src]?.loggedIn)
+      if (firstLoggedIn) {
+        initialSource = firstLoggedIn
+      }
+    }
+
+    // First-time launch: present the Audio Source Login Hub immediately when no source is connected yet
+    if (!settings.hasCompletedOnboarding && !hasAnyConnectedSource && !window.vinylAPI.isMac) {
+      set({
+        activeSource: 'yandex',
+        showSourceHub: true,
+        sourceHubTab: 'yandex',
+        isFirstRunLogin: true
+      })
+      await get().refreshSource('yandex')
+      return
+    }
+
+    if (!settings.hasCompletedOnboarding && (hasAnyConnectedSource || window.vinylAPI.isMac)) {
+      void get().updateSettings({ hasCompletedOnboarding: true })
+    }
+
+    set({ activeSource: initialSource })
+    await get().refreshSource(initialSource)
+  },
+
+  refreshLocalFolders: async () => {
+    if (!window.vinylAPI) return
+    const folders = await window.vinylAPI.getLocalFolders()
+    set({ localFolders: folders })
+  },
+
+  refreshAuthStatuses: async () => {
+    if (!window.vinylAPI) return
+    const results = await Promise.all(
+      ALL_ONLINE_SOURCES.map((src) => window.vinylAPI.getAuthStatus(src))
+    )
+    const nextStatuses = {} as Record<OnlineSource, AuthStatus>
+    ALL_ONLINE_SOURCES.forEach((src, i) => {
+      nextStatuses[src] = results[i] ?? { source: src, loggedIn: false }
+    })
+    set({ authStatuses: nextStatuses })
+  },
+
+  refreshSource: async (source: MusicSource) => {
+    if (!window.vinylAPI) return
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [source]: { ...s.spaces[source], loading: true }
+      }
+    }))
+    try {
+      const [shelf, playlists] = await Promise.all([
+        window.vinylAPI.getAlbumShelf(source),
+        window.vinylAPI.getPlaylists(source)
+      ])
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [source]: {
+            ...s.spaces[source],
+            shelf,
+            playlists,
+            exploreFeed: s.spaces[source].exploreFeed ?? readCachedExploreFeed(source),
+            loading: false,
+            loaded: true
+          }
+        }
+      }))
+      // Silently pre-warm the Explore feed in the background.
+      if (!exploreWarmedThisSession.has(source)) {
+        exploreWarmedThisSession.add(source)
+        void get().loadExploreFeed(source, true, { silent: true })
+      } else if (get().spaces[source].shelfTab === 'explore' && !get().spaces[source].exploreFeed) {
+        void get().loadExploreFeed(source, false)
+      }
+    } catch (err) {
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [source]: { ...s.spaces[source], loading: false, loaded: true }
+        }
+      }))
+      get().showToast(__tTpl("Failed to load audio source: {0}", [err instanceof Error ? err.message : __t("Network error")]))
+    }
+  },
+
+  setActiveSource: async (source: MusicSource) => {
+    const prev = get().activeSource
+    if (prev === source && get().activeView === 'shelf') return
+    set({
+      activeSource: source,
+      activeView: 'shelf',
+      selectedAlbum: null,
+      selectedPlaylist: null,
+      searchResult: null,
+      searchKeyword: ''
+    })
+    void get().updateSettings({ lastSource: source })
+    const space = get().spaces[source]
+    if (!space.loaded) {
+      await get().refreshSource(source)
+    }
+  },
+
+  setShelfTab: (tab: ShelfTab) => {
+    const src = get().activeSource
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [src]: { ...s.spaces[src], shelfTab: tab }
+      }
+    }))
+    if (tab === 'explore') {
+      const sp = get().spaces[src]
+      if (!sp.exploreFeed && !sp.exploreLoading) {
+        void get().loadExploreFeed(src, false)
+      }
+    }
+  },
+
+  loadExploreFeed: async (
+    targetSource?: MusicSource,
+    forceRefresh = false,
+    options?: { silent?: boolean }
+  ) => {
+    if (!window.vinylAPI) return
+    const src = targetSource ?? get().activeSource
+    const curSpace = get().spaces[src]
+    const silent = Boolean(options?.silent)
+    if (curSpace.exploreLoading) return
+
+    const cachedFeed = curSpace.exploreFeed ?? readCachedExploreFeed(src)
+    if (!curSpace.exploreFeed && cachedFeed) {
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [src]: { ...s.spaces[src], exploreFeed: cachedFeed }
+        }
+      }))
+    }
+
+    if (!forceRefresh && cachedFeed && exploreWarmedThisSession.has(src)) return
+    const nextSeed = forceRefresh && !silent ? curSpace.exploreSeed + 1 : curSpace.exploreSeed
+
+    // Never show full-screen loading spinner when we already have cached recommendations to display!
+    const showSpinner = !silent && !cachedFeed
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [src]: {
+          ...s.spaces[src],
+          exploreLoading: showSpinner,
+          exploreSeed: nextSeed
+        }
+      }
+    }))
+    try {
+      const feed = await window.vinylAPI.getExploreFeed(src, nextSeed)
+      exploreWarmedThisSession.add(src)
+      writeCachedExploreFeed(src, feed)
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [src]: {
+            ...s.spaces[src],
+            exploreFeed: feed,
+            exploreLoading: false
+          }
+        }
+      }))
+    } catch {
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [src]: { ...s.spaces[src], exploreLoading: false }
+        }
+      }))
+      if (!silent && !cachedFeed) {
+        get().showToast(__t("Failed to load personalized exploration recommendations, please try again later."))
+      }
+    }
+  },
+
+  loadMoreGuessYouLike: async (appendToQueue = false) => {
+    if (!window.vinylAPI) return []
+    const st = get()
+    if (st.guessMoreLoading) return []
+    const src = (appendToQueue && st.guessRadioSource) ? st.guessRadioSource : st.activeSource
+    const curFeed = st.spaces[src]?.exploreFeed
+    const existingTracks = curFeed?.guessYouLike ?? []
+    const excludeIds = Array.from(
+      new Set([
+        ...existingTracks.flatMap((t) => [t.id, t.extra?.songId].filter((x): x is string => Boolean(x))),
+        ...(appendToQueue
+          ? st.queue.flatMap((t) => [t.id, t.extra?.songId].filter((x): x is string => Boolean(x)))
+          : [])
+      ])
+    )
+    set({ guessMoreLoading: true })
+    try {
+      const fresh = await window.vinylAPI.getGuessYouLikeBatch(src, excludeIds)
+      if (fresh.length === 0) {
+        set({ guessMoreLoading: false })
+        return []
+      }
+      set((s) => {
+        const sp = s.spaces[src]
+        const prevGuess = sp?.exploreFeed?.guessYouLike ?? []
+        const seen = new Set(prevGuess.map((t) => t.id))
+        const uniqueForFeed = fresh.filter((t) => !seen.has(t.id))
+        const nextFeed = sp?.exploreFeed
+          ? {
+              ...sp.exploreFeed,
+              guessYouLike: [...prevGuess, ...uniqueForFeed]
+            }
+          : null
+        if (nextFeed) {
+          writeCachedExploreFeed(src, nextFeed)
+        }
+        const nextSpaces = nextFeed
+          ? {
+              ...s.spaces,
+              [src]: {
+                ...sp,
+                exploreFeed: nextFeed
+              }
+            }
+          : s.spaces
+
+        let nextQueue = s.queue
+        if (appendToQueue && s.guessRadioMode && s.guessRadioSource === src) {
+          const qSeen = new Set(s.queue.map((t) => t.id))
+          const uniqueForQ = fresh.filter((t) => !qSeen.has(t.id))
+          if (uniqueForQ.length > 0) {
+            nextQueue = [...s.queue, ...uniqueForQ]
+          }
+        }
+        return {
+          spaces: nextSpaces,
+          queue: nextQueue,
+          guessMoreLoading: false
+        }
+      })
+      return fresh
+    } catch {
+      set({ guessMoreLoading: false })
+      return []
+    }
+  },
+
+  startGuessYouLikeRadio: async (startIndex = 0) => {
+    const st = get()
+    const src = st.activeSource
+    const tracks = st.spaces[src]?.exploreFeed?.guessYouLike ?? []
+    if (tracks.length === 0) return
+    const safeIdx = Math.max(0, Math.min(tracks.length - 1, startIndex))
+    guessAutoAppendPlayCount = 0
+    guessRadioAdvanceCount = 0
+    set({ guessRadioMode: true, guessRadioSource: src })
+    await get().playTrackList(tracks, safeIdx, false, false)
+    set({ guessRadioMode: true, guessRadioSource: src })
+    if (safeIdx >= tracks.length - 3) {
+      void get().loadMoreGuessYouLike(true)
+    }
+  },
+
+  toggleExpandHiddenAlbums: () => {
+    const src = get().activeSource
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [src]: {
+          ...s.spaces[src],
+          expandedHiddenAlbums: !s.spaces[src].expandedHiddenAlbums
+        }
+      }
+    }))
+  },
+
+  pickAndAddLocalFolder: async () => {
+    if (!window.vinylAPI) return false
+    try {
+      const folders = await window.vinylAPI.pickAndAddLocalFolder()
+      if (!folders) return false
+      set({ localFolders: folders })
+      await get().refreshSource('local')
+      return true
+    } catch (error) {
+      get().showToast(error instanceof Error ? error.message : __t("Failed to add music folder"))
+      return false
+    }
+  },
+
+  removeLocalFolder: async (folderPath: string) => {
+    if (!window.vinylAPI) return
+    const folders = await window.vinylAPI.removeLocalFolder(folderPath)
+    set({ localFolders: folders })
+    await get().refreshSource('local')
+  },
+
+  rescanLocalFolders: async () => {
+    if (!window.vinylAPI) return
+    get().showToast(__t("Incrementally scanning local music folders..."))
+    const folders = await window.vinylAPI.rescanLocalFolders()
+    set({ localFolders: folders })
+    await get().refreshSource('local')
+    get().showToast(__t("Local music library scan completed"))
+  },
+
+  createLocalPlaylist: async (title: string) => {
+    if (!window.vinylAPI) return
+    await window.vinylAPI.createLocalPlaylist(title)
+    await get().refreshSource('local')
+  },
+
+  clearDetailTransitionOrigin: () => set({ detailTransitionOrigin: null }),
+  clearPlayerTransitionOrigin: () => set({ playerTransitionOrigin: null }),
+  clearShelfReturnOrigin: () => set({ shelfReturnOrigin: null }),
+  setShelfScrollLeft: (scrollLeft: number) => {
+    const src = get().activeSource
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [src]: { ...s.spaces[src], scrollLeft }
+      }
+    }))
+  },
+
+  openAlbum: async (album: Album, origin?: OpenDetailOrigin) => {
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'albumDetail')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'albumDetail',
+        selectedAlbum: album,
+        selectedAlbumLoading: !album.tracks || album.tracks.length === 0,
+        detailPalette: origin?.palette ?? s.detailPalette,
+        detailTransitionOrigin: origin?.rect ?? null
+      }
+    })
+
+    if (!origin?.palette) {
+      void extractPaletteFromUrl(album.coverUrl).then((palette) => {
+        set({ detailPalette: palette })
+      })
+    }
+
+    if (window.vinylAPI) {
+      // Pre-warm motion cover cache
+      if (album.title && album.artist) {
+        void window.vinylAPI
+          .getMotionCover(album.title, album.artist, {
+            source: album.source,
+            albumId: album.id,
+            coverUrl: album.coverUrl
+          })
+          .catch(() => {})
+      }
+      const full = await window.vinylAPI.getAlbumDetail(album.source, album.id, album)
+      if (full) {
+        set({ selectedAlbum: full, selectedAlbumLoading: false })
+        void extractPaletteFromUrl(full.coverUrl).then((palette) => {
+          set({ detailPalette: palette })
+        })
+      } else {
+        set({ selectedAlbumLoading: false })
+      }
+    }
+  },
+
+  openPlaylist: async (playlist: Playlist, origin?: OpenDetailOrigin) => {
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'playlistDetail')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'playlistDetail',
+        selectedPlaylist: playlist,
+        selectedPlaylistTracks: playlist.tracks ?? [],
+        selectedPlaylistLoading: !playlist.tracks,
+        detailPalette: origin?.palette ?? s.detailPalette,
+        detailTransitionOrigin: origin?.rect ?? null
+      }
+    })
+
+    if (!origin?.palette) {
+      void extractPaletteFromUrl(playlist.coverUrl).then((palette) => {
+        set({ detailPalette: palette })
+      })
+    }
+
+    if (window.vinylAPI) {
+      const tracks = await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
+      set({ selectedPlaylistTracks: tracks, selectedPlaylistLoading: false })
+    }
+  },
+
+  openArtist: async (
+    source: MusicSource,
+    artistName: string,
+    hintId?: string,
+    initialPalette?: PaletteTheme
+  ) => {
+    const cleanName = artistName.trim()
+    if (!cleanName) return
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'artistDetail')
+      const reuseSameArtist =
+        s.selectedArtist &&
+        s.selectedArtist.source === source &&
+        s.selectedArtist.name === cleanName &&
+        (s.selectedArtist.hotTracks.length > 0 || s.selectedArtist.albums.length > 0)
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'artistDetail',
+        showLyrics: false,
+        selectedArtist: reuseSameArtist
+          ? s.selectedArtist
+          : {
+              id: hintId || `loading-${cleanName}`,
+              source,
+              name: cleanName,
+              bio: '',
+              hotTracks: [],
+              albums: []
+            },
+        selectedArtistLoading: !reuseSameArtist,
+        artistPalette: reuseSameArtist ? s.artistPalette : (initialPalette ?? s.playerPalette)
+      }
+    })
+
+    if (!window.vinylAPI) {
+      set({ selectedArtistLoading: false })
+      return
+    }
+
+    try {
+      const detail = await window.vinylAPI.getArtistDetail(source, cleanName, hintId)
+      if (get().activeView === 'artistDetail' && get().selectedArtist?.name === cleanName) {
+        if (detail) {
+          set({ selectedArtist: detail, selectedArtistLoading: false })
+          if (detail.avatarUrl) {
+            void extractPaletteFromUrl(detail.avatarUrl).then((palette) => {
+              if (get().selectedArtist?.id === detail.id) {
+                set({ artistPalette: palette })
+              }
+            })
+          }
+        } else {
+          set({ selectedArtistLoading: false })
+        }
+      }
+    } catch {
+      set({ selectedArtistLoading: false })
+    }
+  },
+
+  openPlayerView: () => {
+    const currentTrack = get().currentTrack
+    if (!currentTrack) {
+      get().showToast(__t("First select an album or track to start playing"))
+      return
+    }
+    const { activeView, selectedAlbum, detailPalette } = get()
+    const detailEl =
+      activeView === 'albumDetail' || activeView === 'playlistDetail'
+        ? document.querySelector('.detail-sleeve')
+        : null
+    const rect = detailEl?.getBoundingClientRect()
+    const sameAlbumAsPlaying =
+      activeView === 'albumDetail' && selectedAlbum?.id === currentTrack.albumId
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'player')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'player',
+        // Only reuse detailPalette when viewing the SAME album as the currently playing track!
+        playerPalette: sameAlbumAsPlaying && detailEl ? detailPalette : s.playerPalette,
+        playerTransitionOrigin:
+          sameAlbumAsPlaying && rect
+            ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, mode: 'flat' }
+            : activeView === 'shelf' || activeView === 'collage'
+              ? { left: 0, top: 0, width: 0, height: 0, mode: 'shelf' }
+              : null
+      }
+    })
+  },
+
+  openSearchView: (initialKeyword?: string) => {
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'search')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'search',
+        ...(typeof initialKeyword === 'string' ? { searchKeyword: initialKeyword } : {})
+      }
+    })
+    if (typeof initialKeyword === 'string' && initialKeyword.trim()) {
+      void get().runSearch(initialKeyword.trim())
+    }
+  },
+
+  openCollageView: () => {
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'collage')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'collage'
+      }
+    })
+  },
+
+  goBack: () => {
+    const {
+      activeView,
+      viewStack,
+      activeSource,
+      selectedAlbum,
+      selectedPlaylist,
+      currentTrack,
+      playbackOriginTab,
+      detailPalette,
+      playerPalette
+    } = get()
+    const targetFromStack: ActiveView =
+      viewStack.length > 0 ? viewStack[viewStack.length - 1] : 'shelf'
+    const nextStack = viewStack.slice(0, -1)
+    const nextPrev: ActiveView =
+      nextStack.length > 0 ? nextStack[nextStack.length - 1] : 'shelf'
+
+    if (activeView === 'player') {
+      const targetView = targetFromStack === 'player' ? 'shelf' : targetFromStack
+      const playerSleeve = document.querySelector('.sleeve-flip-scene')
+      const rect = playerSleeve?.getBoundingClientRect()
+      if (targetView === 'albumDetail' || targetView === 'playlistDetail') {
+        const sameAlbum =
+          targetView === 'albumDetail' && selectedAlbum?.id === currentTrack?.albumId
+        set({
+          activeView: targetView,
+          viewStack: nextStack,
+          previousView: nextPrev,
+          showLyrics: false,
+          // Only sync detailPalette when returning to the SAME album that is playing!
+          ...(sameAlbum ? { detailPalette: playerPalette } : {}),
+          detailTransitionOrigin:
+            sameAlbum && rect
+              ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, mode: 'flat' }
+              : null
+        })
+      } else if (
+        targetView === 'collage' ||
+        targetView === 'artistDetail' ||
+        targetView === 'search'
+      ) {
+        set({ activeView: targetView, viewStack: nextStack, previousView: nextPrev, showLyrics: false })
+      } else {
+        // Returning from Player to Home: preserve exact pre-player shelf position, source, and tab!
+        set({
+          activeView: 'shelf',
+          viewStack: [],
+          previousView: 'shelf',
+          showLyrics: false,
+          shelfReturnOrigin: rect
+            ? {
+                itemId: '',
+                rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+                palette: playerPalette
+              }
+            : null
+        })
+      }
+    } else if (activeView === 'albumDetail' || activeView === 'playlistDetail') {
+      if (
+        targetFromStack === 'collage' ||
+        targetFromStack === 'search' ||
+        targetFromStack === 'artistDetail' ||
+        targetFromStack === 'player'
+      ) {
+        set({ activeView: targetFromStack, viewStack: nextStack, previousView: nextPrev })
+        return
+      }
+      const isPl = activeView === 'playlistDetail'
+      const itemId = isPl ? selectedPlaylist?.id : selectedAlbum?.id
+      const el = document.querySelector('.detail-sleeve')
+      const rect = el?.getBoundingClientRect()
+      set((s) => {
+        const curTab = s.spaces[activeSource].shelfTab
+        // Preserve 'explore' / 'colorwheel' so returning from detail lands right back on the originating tab!
+        const nextTab: ShelfTab =
+          curTab === 'explore' || curTab === 'colorwheel'
+            ? curTab
+            : isPl
+              ? 'playlists'
+              : 'albums'
+        return {
+          activeView: 'shelf',
+          viewStack: [],
+          previousView: 'shelf',
+          spaces: {
+            ...s.spaces,
+            [activeSource]: {
+              ...s.spaces[activeSource],
+              shelfTab: nextTab
+            }
+          },
+          shelfReturnOrigin:
+            nextTab !== 'explore' &&
+            nextTab !== 'colorwheel' &&
+            itemId &&
+            rect
+              ? {
+                  itemId,
+                  rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+                  palette: detailPalette
+                }
+              : null
+        }
+      })
+    } else if (activeView === 'artistDetail') {
+      const targetView = targetFromStack === 'artistDetail' ? 'shelf' : targetFromStack
+      set({
+        activeView: targetView,
+        viewStack: nextStack,
+        previousView: nextPrev
+      })
+    } else if (activeView === 'search' || activeView === 'collage') {
+      set({ activeView: 'shelf', viewStack: [], previousView: 'shelf' })
+    }
+  },
+
+  goToShelf: () => {
+    const {
+      activeView,
+      activeSource,
+      selectedAlbum,
+      selectedPlaylist,
+      detailPalette,
+      playerPalette
+    } = get()
+    if (activeView === 'player') {
+      // Returning from Player to Home: keep the exact shelf scroll position & tab from before entering Player!
+      const playerSleeve = document.querySelector('.sleeve-flip-scene')
+      const rect = playerSleeve?.getBoundingClientRect()
+      set({
+        activeView: 'shelf',
+        previousView: 'shelf',
+        viewStack: [],
+        showLyrics: false,
+        shelfReturnOrigin: rect
+          ? {
+              itemId: '',
+              rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+              palette: playerPalette
+            }
+          : null
+      })
+      return
+    }
+    if (activeView === 'albumDetail' || activeView === 'playlistDetail') {
+      const isPl = activeView === 'playlistDetail'
+      const itemId = isPl ? selectedPlaylist?.id : selectedAlbum?.id
+      const el = document.querySelector('.detail-sleeve')
+      const rect = el?.getBoundingClientRect()
+      set((s) => {
+        const curTab = s.spaces[activeSource].shelfTab
+        const nextTab: ShelfTab =
+          curTab === 'explore' || curTab === 'colorwheel'
+            ? curTab
+            : isPl
+              ? 'playlists'
+              : 'albums'
+        return {
+          activeView: 'shelf',
+          previousView: 'shelf',
+          viewStack: [],
+          showLyrics: false,
+          spaces: {
+            ...s.spaces,
+            [activeSource]: {
+              ...s.spaces[activeSource],
+              shelfTab: nextTab
+            }
+          },
+          shelfReturnOrigin:
+            nextTab !== 'explore' &&
+            nextTab !== 'colorwheel' &&
+            itemId &&
+            rect
+              ? {
+                  itemId,
+                  rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+                  palette: detailPalette
+                }
+              : null
+        }
+      })
+      return
+    }
+    set({ activeView: 'shelf', previousView: 'shelf', viewStack: [], showLyrics: false })
+  },
+
+  focusFirstAlbumOnShelf: () => {
+    set((s) => {
+      const curSource = s.activeSource
+      return {
+        activeView: 'shelf' as ActiveView,
+        previousView: 'shelf' as ActiveView,
+        viewStack: [],
+        showLyrics: false,
+        shelfFocusTargetId: null,
+        shelfReturnFirstNonce: s.shelfReturnFirstNonce + 1,
+        spaces: {
+          ...s.spaces,
+          [curSource]: {
+            ...s.spaces[curSource],
+            shelfTab: 'albums' as ShelfTab,
+            scrollLeft: 0
+          }
+        }
+      }
+    })
+  },
+
+  focusPlayingAlbumOnShelf: () => {
+    const { currentTrack } = get()
+    if (!currentTrack) {
+      get().showToast(__t("There are no albums currently playing"))
+      return
+    }
+    set((s) => {
+      const targetSource = currentTrack.source
+      const targetSpace = s.spaces[targetSource]
+      const allSpaceAlbums = targetSpace?.shelf
+        ? [...targetSpace.shelf.visibleAlbums, ...targetSpace.shelf.hiddenAlbums]
+        : []
+      const normKey = (str?: string) =>
+        (str ?? '')
+          .toLowerCase()
+          .replace(/[\s\-_·・()（）[\]【】'’"`~!@#$%^&*+=,.;:?/\\|]+/g, '')
+      const matchedAlbum =
+        allSpaceAlbums.find((a) => a.id === currentTrack.albumId) ??
+        allSpaceAlbums.find(
+          (a) => normKey(a.title) && normKey(a.title) === normKey(currentTrack.albumTitle)
+        ) ??
+        null
+      const matchedIdx = matchedAlbum
+        ? allSpaceAlbums.findIndex((a) => a.id === matchedAlbum.id)
+        : -1
+      const maxDef = targetSpace?.shelf?.maxDefaultCount ?? 30
+      const needsExpand = matchedIdx >= maxDef
+      const targetId = matchedAlbum?.id ?? currentTrack.albumId
+
+      return {
+        activeSource: targetSource,
+        activeView: 'shelf' as ActiveView,
+        previousView: 'shelf' as ActiveView,
+        viewStack: [],
+        showLyrics: false,
+        shelfFocusTargetId: targetId,
+        shelfFocusNonce: s.shelfFocusNonce + 1,
+        spaces: {
+          ...s.spaces,
+          [targetSource]: {
+            ...targetSpace,
+            shelfTab: 'albums' as ShelfTab,
+            expandedHiddenAlbums: needsExpand ? true : targetSpace.expandedHiddenAlbums,
+            scrollLeft: matchedIdx >= 0 ? matchedIdx : targetSpace.scrollLeft
+          }
+        }
+      }
+    })
+  },
+
+  runSearch: async (keyword: string) => {
+    const q = keyword.trim()
+    set({ searchKeyword: keyword })
+    if (!q || !window.vinylAPI) {
+      set({ searchResult: null, searchLoading: false })
+      return
+    }
+    set({ searchLoading: true })
+    try {
+      const res = await window.vinylAPI.search(get().activeSource, q)
+      set({ searchResult: res, searchLoading: false })
+    } catch {
+      set({ searchLoading: false })
+      get().showToast(__t("Search failed, please try again later"))
+    }
+  },
+
+  playInsertedTrack: async (track: Track) => {
+    const { queue, queueIndex, playTrackList } = get()
+    if (queue.length === 0) {
+      await playTrackList([track], 0, false, true)
+      return
+    }
+    const existingIdx = queue.findIndex((t) => t.id === track.id && t.source === track.source)
+    if (existingIdx >= 0) {
+      await playTrackList(queue, existingIdx, false, true)
+      return
+    }
+    const insertAt = Math.min(queue.length, Math.max(0, queueIndex + 1))
+    const nextQueue = [...queue.slice(0, insertAt), track, ...queue.slice(insertAt)]
+    await playTrackList(nextQueue, insertAt, false, true)
+  },
+
+  playTrackNext: (track: Track) => {
+    const { queue, queueIndex, currentTrack, playTrackList, showToast } = get()
+    if (queue.length === 0 || !currentTrack) {
+      void playTrackList([track], 0, false)
+      showToast(__tTpl("Start playing \"{0}\"", [track.title]))
+      return
+    }
+    if (currentTrack.id === track.id && currentTrack.source === track.source) {
+      showToast(__tTpl("Now playing \"{0}\"", [track.title]))
+      return
+    }
+    const existingIdx = queue.findIndex((t) => t.id === track.id && t.source === track.source)
+    let nextQueue = [...queue]
+    let nextCurrentIdx = queueIndex
+    if (existingIdx >= 0) {
+      nextQueue.splice(existingIdx, 1)
+      if (existingIdx < nextCurrentIdx) {
+        nextCurrentIdx = Math.max(0, nextCurrentIdx - 1)
+      }
+    }
+    const insertAt = Math.min(nextQueue.length, Math.max(0, nextCurrentIdx + 1))
+    nextQueue.splice(insertAt, 0, track)
+    set({ queue: nextQueue, queueIndex: nextCurrentIdx })
+    persistPlaybackSession(get(), false)
+    showToast(__tTpl("Set to play next: \"{0}\"", [track.title]))
+  },
+
+  addTrackToQueue: (track: Track) => {
+    const { queue, currentTrack, playTrackList, showToast } = get()
+    if (queue.length === 0 || !currentTrack) {
+      void playTrackList([track], 0, false)
+      showToast(__tTpl("Added to play queue and started playing: \"{0}\"", [track.title]))
+      return
+    }
+    const exists = queue.some((t) => t.id === track.id && t.source === track.source)
+    if (exists) {
+      showToast(__tTpl("\"{0}\" is already in the play queue", [track.title]))
+      return
+    }
+    const nextQueue = [...queue, track]
+    set({ queue: nextQueue })
+    persistPlaybackSession(get(), false)
+    showToast(__tTpl("Added to play queue: \"{0}\"", [track.title]))
+  },
+
+  playTrackList: async (
+    tracks: Track[],
+    startIndex = 0,
+    openPlayer = true,
+    preserveCrossAlbumHop = false,
+    transitionOpts?: { crossfadeSec?: number; suppressNeedleSfx?: boolean }
+  ) => {
+    if (tracks.length === 0) return
+    if (autoSkipTimer) {
+      clearTimeout(autoSkipTimer)
+      autoSkipTimer = null
+    }
+    restoredAudioPending = false
+    const idx = Math.max(0, Math.min(tracks.length - 1, startIndex))
+    const track = tracks[idx]
+
+    const curView = get().activeView
+    const fromDetail = openPlayer && (curView === 'albumDetail' || curView === 'playlistDetail')
+    const detailEl = fromDetail ? document.querySelector('.detail-sleeve') : null
+    const detailRect = detailEl?.getBoundingClientRect()
+
+    const nextOriginTab: ShelfTab | null =
+      curView === 'playlistDetail'
+        ? 'playlists'
+        : curView === 'albumDetail' || curView === 'collage'
+          ? 'albums'
+          : null
+
+    const cachedLyrics = rendererLyricsCache.get(lyricsCacheKey(track))
+    const savedLyricOffset = loadTrackLyricOffset(track)
+    const crossfadeSec = transitionOpts?.crossfadeSec ?? 0
+    // Halt outgoing audio immediately unless we are keeping it alive for overlapping crossfade
+    audioEngine?.stopForTrackSwitch(crossfadeSec > 0.15)
+
+    set((s) => {
+      const nextStack = openPlayer
+        ? pushViewStack(s.viewStack, s.activeView, 'player')
+        : s.viewStack
+      return {
+        queue: tracks,
+        queueIndex: idx,
+        currentTrack: track,
+        crossAlbumHop: preserveCrossAlbumHop ? s.crossAlbumHop : false,
+        crossAlbumVisitedIds: preserveCrossAlbumHop ? s.crossAlbumVisitedIds : [],
+        guessRadioMode: preserveCrossAlbumHop ? s.guessRadioMode : false,
+        guessRadioSource: preserveCrossAlbumHop ? s.guessRadioSource : null,
+        playbackOriginTab: nextOriginTab ?? s.playbackOriginTab,
+        currentTime: 0,
+        duration: track.duration || 0,
+        streamOffsetSec: 0,
+        lyricOffsetSec: savedLyricOffset,
+        lyrics: cachedLyrics ?? [],
+        streamNotice: null,
+        showLyrics: false,
+        currentClip: null,
+        clipPlaybackActive: false,
+        clipFadingOut: false,
+        playerPalette: fromDetail ? s.detailPalette : s.playerPalette,
+        playerTransitionOrigin: detailRect
+          ? {
+              left: detailRect.left,
+              top: detailRect.top,
+              width: detailRect.width,
+              height: detailRect.height,
+              mode: 'flat'
+            }
+          : null,
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: openPlayer ? 'player' : s.activeView
+      }
+    })
+
+    if (get().settings.lastSource !== track.source) {
+      void get().updateSettings({ lastSource: track.source })
+    }
+
+    // Resolve the full-screen clip up-front so a clip-enabled playback can start on the
+    // movie's own timeline (including intros, skits and video-only cues).
+    let resolvedClip: LocalClipInfo | null = null
+    if (window.vinylAPI?.getLocalClip && track.source === 'local') {
+      try {
+        resolvedClip = await window.vinylAPI.getLocalClip(track.id)
+      } catch {
+        resolvedClip = null
+      }
+      if (get().currentTrack?.id !== track.id) return
+      set({ currentClip: resolvedClip })
+    }
+
+    // Extract dynamic palette for turntable backdrop + tinted vinyl
+    void extractPaletteFromUrl(track.coverUrl).then((palette) => {
+      set({ playerPalette: palette })
+      syncMiniSnapshot(get(), true)
+    })
+
+    // Resolve motion cover for the currently playing album
+    const nextAlbumKey = `${track.source}::${track.albumId}`
+    if (get().currentMotionCoverAlbumKey !== nextAlbumKey) {
+      set({ currentMotionCoverAlbumKey: nextAlbumKey, currentMotionCoverUrl: null })
+      if (window.vinylAPI && track.albumTitle) {
+        void window.vinylAPI
+          .getMotionCover(track.albumTitle, track.artist, {
+            source: track.source,
+            albumId: track.albumId,
+            trackId: track.id,
+            trackTitle: track.title,
+            coverUrl: track.coverUrl
+          })
+          .then((motionUrl) => {
+            const cur = get().currentTrack
+            if (cur && `${cur.source}::${cur.albumId}` === nextAlbumKey) {
+              set({ currentMotionCoverUrl: motionUrl })
+            }
+          })
+          .catch(() => {})
+
+        // Silently pre-warm the next track's album (if different) so track-to-track transitions start in <30ms
+        const q = get().queue
+        const qIdx = get().queueIndex
+        const nextTrack = q[qIdx + 1]
+        if (
+          nextTrack &&
+          nextTrack.albumTitle &&
+          `${nextTrack.source}::${nextTrack.albumId}` !== nextAlbumKey
+        ) {
+          void window.vinylAPI
+            .getMotionCover(nextTrack.albumTitle, nextTrack.artist, {
+              source: nextTrack.source,
+              albumId: nextTrack.albumId,
+              trackId: nextTrack.id,
+              trackTitle: nextTrack.title,
+              coverUrl: nextTrack.coverUrl
+            })
+            .catch(() => {})
+        }
+      }
+    }
+
+    // 2-stage instant lyrics: show base/cached lyrics immediately, enrich online translation in background, & prefetch neighbors!
+    if (window.vinylAPI) {
+      if (!cachedLyrics) {
+        void window.vinylAPI.getLyrics(track, true).then((fastRes) => {
+          if (fastRes?.lines && fastRes.lines.length > 0) {
+            putLyricsCache(track, fastRes.lines)
+            if (get().currentTrack?.id === track.id) {
+              set({ lyrics: fastRes.lines })
+              syncDesktopLyricsSnapshot(get(), true)
+            }
+            const hasTranslations = fastRes.lines.some((l) => Boolean(l.translation?.trim()))
+            if (!hasTranslations) {
+              void window.vinylAPI.getLyrics(track, false).then((fullRes) => {
+                if (fullRes?.lines && fullRes.lines.length > 0) {
+                  putLyricsCache(track, fullRes.lines)
+                  if (get().currentTrack?.id === track.id) {
+                    set({ lyrics: fullRes.lines })
+                    syncDesktopLyricsSnapshot(get(), true)
+                  }
+                }
+              })
+            }
+          }
+        })
+      }
+      prefetchNeighborLyrics(tracks, idx)
+    }
+
+    try {
+      const quality = get().settings.audioQuality
+      const resolution = await window.vinylAPI.resolveStream(track, quality)
+      if (get().currentTrack?.id !== track.id) return
+      set({
+        actualQuality: resolution.actualQuality,
+        streamNotice: resolution.notice ?? null,
+        streamOffsetSec: resolution.previewStartSec ?? 0
+      })
+      if (resolution.notice) {
+        get().showToast(resolution.notice)
+      }
+      const clipMode =
+        Boolean(resolvedClip) &&
+        get().settings.clipBackgroundEnabled !== false &&
+        get().activeView === 'player'
+      try {
+        await audioEngine?.loadAndPlay(track, resolution.url, {
+          ...transitionOpts,
+          suppressPlayback: clipMode
+        })
+      } catch {
+        if (resolution.actualQuality !== 'standard' && track.source !== 'local') {
+
+          // If higher-tier codec fails to decode in Chromium, retry once on standard quality
+          const fallback = await window.vinylAPI.resolveStream(track, 'standard')
+          if (get().currentTrack?.id !== track.id) return
+          set({
+            actualQuality: fallback.actualQuality,
+            streamNotice: fallback.notice ?? null,
+            streamOffsetSec: fallback.previewStartSec ?? 0
+          })
+          await audioEngine?.loadAndPlay(track, fallback.url, {
+            ...transitionOpts,
+            suppressPlayback: clipMode
+          })
+        } else {
+          throw new Error(__t("The audio stream of this track cannot be played temporarily or is restricted by copyright/VIP permissions"))
+        }
+      }
+      // Playback succeeded — reset auto-skip guard & persist session immediately
+      consecutiveAutoSkips = 0
+      lastSkipDirection = 1
+      if (clipMode && resolvedClip) {
+        clearClipFadeOutTimer()
+        set({
+          clipPlaybackActive: true,
+          clipFadingOut: false,
+          currentTime: 0,
+          duration: resolvedClip.video_duration_sec || track.duration || 0,
+          isPlaying: true
+        })
+      } else if (get().clipPlaybackActive) {
+        set({ clipPlaybackActive: false, clipFadingOut: false })
+      }
+      syncMiniSnapshot(get(), true)
+      persistPlaybackSession(get(), true)
+    } catch (err) {
+      if (get().currentTrack?.id !== track.id) return
+      set({ isPlaying: false })
+      const rawMsg = cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed"))
+      const state = get()
+      const maxSkips = Math.min(state.queue.length - 1, 8)
+
+      if (state.crossAlbumHop && consecutiveAutoSkips < 8) {
+        consecutiveAutoSkips += 1
+        get().showToast(__tTpl("\"{0}\" cannot be played at the moment. It will automatically switch to the next random album.", [track.title]))
+        autoSkipTimer = setTimeout(() => {
+          autoSkipTimer = null
+          const latest = get()
+          if (latest.currentTrack?.id === track.id && latest.crossAlbumHop) {
+            void latest.playNextRandomAlbumTrack(false)
+          }
+        }, 280)
+      } else if (state.queue.length > 1 && consecutiveAutoSkips < maxSkips) {
+        consecutiveAutoSkips += 1
+        get().showToast(__tTpl("\"{0}\" cannot be played at the moment and has been automatically skipped.", [track.title]))
+        const dir = lastSkipDirection
+        let nextIdx: number
+        if (state.shuffle) {
+          do {
+            nextIdx = Math.floor(Math.random() * state.queue.length)
+          } while (nextIdx === idx)
+        } else {
+          nextIdx = (idx + dir + state.queue.length) % state.queue.length
+        }
+        autoSkipTimer = setTimeout(() => {
+          autoSkipTimer = null
+          const latest = get()
+          if (latest.currentTrack?.id === track.id && latest.queue.length > 1) {
+            void latest.playTrackList(latest.queue, nextIdx, false)
+          }
+        }, 260)
+      } else {
+        consecutiveAutoSkips = 0
+        const friendly = rawMsg.includes('no supported source')
+          ? __t("The audio stream of this track is temporarily unavailable or restricted by platform permissions")
+          : state.queue.length > 1
+            ? __t("Multiple consecutive songs in the queue have no audio source to play and have stopped skipping.")
+            : rawMsg
+        get().showToast(friendly)
+      }
+    }
+  },
+
+  togglePlayPause: async () => {
+    const {
+      currentTrack,
+      isPlaying,
+      currentTime,
+      queue,
+      queueIndex,
+      crossAlbumHop,
+      clipPlaybackActive,
+      currentClip
+    } = get()
+    if (!currentTrack) return
+    if (clipPlaybackActive && currentClip) {
+      if (isPlaying) {
+        clipPlaybackController?.pause()
+        set({ isPlaying: false })
+        persistPlaybackSession(get(), true)
+      } else {
+        const clipDuration = currentClip.video_duration_sec || get().duration || 0
+        if (clipDuration > 0 && currentTime >= clipDuration - 0.15) {
+          clipPlaybackController?.seek(0)
+          set({ currentTime: 0 })
+        }
+        set({ isPlaying: true })
+        persistPlaybackSession(get(), true)
+      }
+      return
+    }
+    if (isPlaying) {
+      audioEngine?.pause()
+      persistPlaybackSession(get(), true)
+    } else if (restoredAudioPending) {
+      const resumeAt = currentTime
+      restoredAudioPending = false
+      await get().playTrackList(queue, queueIndex, false, crossAlbumHop)
+      if (resumeAt > 1 && get().currentTrack?.id === currentTrack.id) {
+        audioEngine?.seek(resumeAt)
+        set({ currentTime: resumeAt })
+      }
+    } else {
+      try {
+        await audioEngine?.play()
+      } catch {
+        const resumeAt = currentTime
+        await get().playTrackList(queue, queueIndex, false, crossAlbumHop)
+        if (resumeAt > 1 && get().currentTrack?.id === currentTrack.id) {
+          audioEngine?.seek(resumeAt)
+          set({ currentTime: resumeAt })
+        }
+      }
+    }
+  },
+
+  startCrossAlbumHop: async (album: Album, providedTracks?: Track[], openPlayer?: boolean) => {
+    let albumTracks = providedTracks && providedTracks.length > 0 ? providedTracks : album.tracks ?? []
+    if (albumTracks.length === 0 && window.vinylAPI) {
+      const full = await window.vinylAPI.getAlbumDetail(album.source, album.id, album)
+      albumTracks = full?.tracks ?? []
+    }
+    if (albumTracks.length === 0) {
+      get().showToast(__t("There are currently no tracks to play in this album"))
+      return
+    }
+    const chosen = albumTracks[Math.floor(Math.random() * albumTracks.length)]
+    set({
+      crossAlbumHop: true,
+      crossAlbumVisitedIds: [album.id],
+      shuffle: false
+    })
+    get().showToast(__t("Cross-album random roaming is enabled: each album automatically changes discs after playing 1 song"))
+    const shouldOpenPlayer = openPlayer ?? (get().settings.detailPlayAutoOpenPlayer !== false)
+    await get().playTrackList([chosen], 0, shouldOpenPlayer, true)
+  },
+
+  playNextRandomAlbumTrack: async (openPlayer = false) => {
+    const state = get()
+    const shelf = state.spaces[state.activeSource]?.shelf
+    const allAlbums = shelf ? [...shelf.visibleAlbums, ...shelf.hiddenAlbums] : []
+    if (allAlbums.length === 0) {
+      set({ crossAlbumHop: false })
+      return
+    }
+
+    const currentAlbumId = state.currentTrack?.albumId
+    let visited = new Set(state.crossAlbumVisitedIds)
+    let candidates = allAlbums.filter((a) => !visited.has(a.id))
+    if (candidates.length === 0) {
+      visited = new Set(currentAlbumId ? [currentAlbumId] : [])
+      candidates = allAlbums.filter((a) => !visited.has(a.id))
+      if (candidates.length === 0) candidates = allAlbums
+    }
+
+    const tried = new Set<string>()
+    const maxAttempts = Math.min(8, candidates.length)
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const remaining = candidates.filter((a) => !tried.has(a.id))
+      if (remaining.length === 0) break
+      const nextAlbum = remaining[Math.floor(Math.random() * remaining.length)]
+      tried.add(nextAlbum.id)
+
+      let albumTracks = nextAlbum.tracks ?? []
+      if (albumTracks.length === 0 && window.vinylAPI) {
+        try {
+          const full = await window.vinylAPI.getAlbumDetail(nextAlbum.source, nextAlbum.id, nextAlbum)
+          albumTracks = full?.tracks ?? []
+        } catch {
+          albumTracks = []
+        }
+      }
+      if (albumTracks.length === 0) continue
+
+      const chosen = albumTracks[Math.floor(Math.random() * albumTracks.length)]
+      visited.add(nextAlbum.id)
+      set({ crossAlbumVisitedIds: Array.from(visited) })
+      await get().playTrackList([chosen], 0, openPlayer, true)
+      return
+    }
+
+    get().showToast(__t("The next random album to play has not been found yet"))
+  },
+
+  playNext: async (isManualSkip = true) => {
+    const {
+      queue,
+      queueIndex,
+      shuffle,
+      repeatMode,
+      crossAlbumHop,
+      guessRadioMode,
+      playbackOriginTab,
+      settings
+    } = get()
+    if (crossAlbumHop && repeatMode !== 'one') {
+      lastSkipDirection = 1
+      await get().playNextRandomAlbumTrack(false)
+      return
+    }
+    if (queue.length === 0) return
+    let activeQueue = queue
+    let nextIdx: number
+    if (shuffle && activeQueue.length > 1) {
+      do {
+        nextIdx = Math.floor(Math.random() * activeQueue.length)
+      } while (nextIdx === queueIndex)
+    } else {
+      nextIdx = queueIndex + 1
+      if (nextIdx >= activeQueue.length) {
+        if (guessRadioMode) {
+          await get().loadMoreGuessYouLike(true)
+          activeQueue = get().queue
+        }
+        if (nextIdx >= activeQueue.length) {
+          if (repeatMode === 'all') nextIdx = 0
+          else {
+            audioEngine?.pause()
+            return
+          }
+        }
+      }
+    }
+    lastSkipDirection = 1
+
+    // Side A -> Side B Vinyl Flip Ceremony when advancing naturally or manually across midpoint of an LP
+    if (
+      settings.abSideFlipEnabled !== false &&
+      isSideAToSideBTransition(activeQueue, queueIndex, nextIdx, playbackOriginTab, shuffle)
+    ) {
+      if (sideFlipTimer) clearTimeout(sideFlipTimer)
+      audioEngine?.pause()
+      audioEngine?.playVinylFlipSfx()
+      set({ isFlippingSide: true, flipTargetSide: 'B' })
+      get().showToast(__t("Side A has finished playing · Flip vinyl to Side B"))
+      await new Promise<void>((resolve) => {
+        sideFlipTimer = setTimeout(() => {
+          sideFlipTimer = null
+          resolve()
+        }, 900)
+      })
+      set({ isFlippingSide: false, flipTargetSide: null })
+      await get().playTrackList(activeQueue, nextIdx, false, guessRadioMode, {
+        crossfadeSec: 0
+      })
+      return
+    }
+
+    const dsp = settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const isSeqAlbum =
+      isUniformAlbumQueue(activeQueue) && !shuffle && !crossAlbumHop && !guessRadioMode
+    const crossfadeSec = resolveCrossfadeDurationSec({
+      dsp,
+      isSequentialAlbum: isSeqAlbum,
+      isManualSkip
+    })
+
+    await get().playTrackList(activeQueue, nextIdx, false, guessRadioMode, {
+      crossfadeSec
+    })
+    if (guessRadioMode) {
+      guessRadioAdvanceCount += 1
+      if (guessRadioAdvanceCount >= 3 || nextIdx >= activeQueue.length - 4) {
+        guessRadioAdvanceCount = 0
+        void get().loadMoreGuessYouLike(true)
+      }
+    }
+  },
+
+  playPrev: async () => {
+    const { queue, queueIndex, currentTime, guessRadioMode } = get()
+    if (queue.length === 0) return
+    if (currentTime > 4) {
+      get().seekTo(0)
+      return
+    }
+    const prevIdx = (queueIndex - 1 + queue.length) % queue.length
+    lastSkipDirection = -1
+    await get().playTrackList(queue, prevIdx, false, guessRadioMode)
+  },
+
+  seekTo: (timeSec: number) => {
+    const stateNow = get()
+    if (stateNow.clipPlaybackActive && stateNow.currentClip) {
+      const dur = stateNow.currentClip.video_duration_sec || stateNow.duration || 0
+      const clamped = Math.max(0, Math.min(dur > 0 ? dur - 0.05 : timeSec, timeSec))
+      clipPlaybackController?.seek(clamped)
+      set({ currentTime: clamped })
+      const st = get()
+      syncMiniSnapshot(st, true)
+      persistPlaybackSession(st, true)
+      return
+    }
+    if (!restoredAudioPending) {
+      audioEngine?.seek(timeSec)
+    }
+    set({ currentTime: timeSec })
+    const st = get()
+    syncMiniSnapshot(st, true)
+    persistPlaybackSession(st, true)
+  },
+
+  syncClipPlaybackTime: (time: number, duration: number) => {
+    const st = get()
+    if (!st.clipPlaybackActive) return
+    const t = Math.max(0, time)
+    const d = duration > 0 ? duration : st.duration
+    if (Math.abs(st.currentTime - t) < 0.008 && Math.abs(st.duration - d) < 0.008) return
+    set({ currentTime: t, duration: d })
+    syncMiniSnapshot(get(), false)
+    persistPlaybackSession(get(), false)
+  },
+
+  handleClipEnded: () => {
+    const st = get()
+    if (!st.clipPlaybackActive) return
+    if (st.sleepTimer.mode === 'end_of_track') {
+      clipPlaybackController?.pause()
+      set({ isPlaying: false })
+      st.cancelSleepTimer()
+      st.showToast(__t("After playing this song, the sleep timer has automatically paused by gently raising the tone arm."))
+      return
+    }
+    if (
+      st.sleepTimer.mode === 'end_of_album' &&
+      (st.queue.length === 0 || st.queueIndex >= st.queue.length - 1)
+    ) {
+      clipPlaybackController?.pause()
+      set({ isPlaying: false })
+      st.cancelSleepTimer()
+      st.showToast(__t("This album has been played and the sleep timer has been paused for you."))
+      return
+    }
+    if (st.repeatMode === 'one' && st.currentClip) {
+      clipPlaybackController?.seek(0)
+      set({ currentTime: 0, isPlaying: true })
+      void clipPlaybackController?.play()
+      return
+    }
+    void st.playNext(false)
+  },
+
+  enterClipPlaybackIfAvailable: () => {
+    const state = get()
+    const clip = state.currentClip
+    const track = state.currentTrack
+    if (!track || !clip || state.clipPlaybackActive) return
+    if (state.settings.clipBackgroundEnabled === false) return
+    const clock = getExactLyricClock(state.currentTime)
+    const rawAudioTime = Math.max(
+      0,
+      clock.time - (state.streamOffsetSec || 0) - (state.lyricOffsetSec || 0)
+    )
+    // If no album playback has meaningfully begun, start the music video from its
+    // very first frame/sound (intros and skits included) instead of skipping ahead.
+    const clipTime = rawAudioTime < 0.5 ? 0 : audioTimeToClipTime(clip, rawAudioTime)
+    clearClipFadeOutTimer()
+    audioEngine?.fadeOutForClip(0.38)
+    restoredAudioPending = false
+    set({
+      clipPlaybackActive: true,
+      clipFadingOut: false,
+      currentTime: clipTime,
+      duration: clip.video_duration_sec || clip.audio_duration_sec || state.duration,
+      streamOffsetSec: 0,
+      streamNotice: null
+    })
+    if (!audioEngine?.hasActiveTrack(track.id)) {
+      void ensureLibraryAudioReady(track).catch(() => {})
+    }
+    persistPlaybackSession(get(), true)
+  },
+
+  leaveClipPlayback: () => {
+    const state = get()
+    const clip = state.currentClip
+    const track = state.currentTrack
+    if (!state.clipPlaybackActive || !clip) return
+    const mappedAudioTime = clipTimeToAudioTime(clip, state.currentTime)
+    const shouldPlay = state.isPlaying
+    restoredAudioPending = false
+    const keepVisualFade = state.activeView === 'player'
+    clearClipFadeOutTimer()
+    set({
+      clipPlaybackActive: false,
+      clipFadingOut: keepVisualFade,
+      currentTime: mappedAudioTime,
+      duration: track?.duration || mappedAudioTime
+    })
+    if (keepVisualFade) {
+      clipFadeOutTimer = setTimeout(() => {
+        clipFadeOutTimer = null
+        useAppStore.setState({ clipFadingOut: false })
+      }, 430)
+    }
+    persistPlaybackSession(get(), true)
+    if (track) {
+      void resumeLibraryAudioForTrack(track, mappedAudioTime, shouldPlay, 0.38)
+    }
+  },
+
+  fallbackFromClipError: () => {
+    const state = get()
+    const clip = state.currentClip
+    const track = state.currentTrack
+    if (!state.clipPlaybackActive || !clip || !track) return
+    const mappedAudioTime = clipTimeToAudioTime(clip, state.currentTime)
+    const shouldPlay = state.isPlaying
+    clearClipFadeOutTimer()
+    set({
+      clipPlaybackActive: false,
+      clipFadingOut: false,
+      currentClip: null,
+      currentTime: mappedAudioTime,
+      duration: track.duration || mappedAudioTime
+    })
+    state.showToast(__t("Video cannot be decoded, audio track playback has been resumed"))
+    void resumeLibraryAudioForTrack(track, mappedAudioTime, shouldPlay, 0.2)
+  },
+
+  setVolume: (vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol))
+    audioEngine?.setVolume(clamped)
+    set({ volume: clamped })
+    persistPlaybackSession(get(), true)
+  },
+
+  toggleShuffle: () => {
+    set((s) => ({ shuffle: !s.shuffle }))
+    persistPlaybackSession(get(), true)
+  },
+
+  cycleRepeatMode: () => {
+    const order: RepeatMode[] = ['all', 'one', 'off']
+    set((s) => ({ repeatMode: order[(order.indexOf(s.repeatMode) + 1) % order.length] }))
+    persistPlaybackSession(get(), true)
+  },
+
+  adjustLyricOffset: (deltaSec: number) => {
+    const { currentTrack, lyricOffsetSec } = get()
+    const next = Math.max(-15, Math.min(15, Math.round((lyricOffsetSec + deltaSec) * 100) / 100))
+    set({ lyricOffsetSec: next })
+    saveTrackLyricOffset(currentTrack, next)
+    syncDesktopLyricsSnapshot(get(), true)
+  },
+
+  resetLyricOffset: () => {
+    const { currentTrack } = get()
+    set({ lyricOffsetSec: 0 })
+    saveTrackLyricOffset(currentTrack, 0)
+    syncDesktopLyricsSnapshot(get(), true)
+  },
+
+  cyclePlaybackMode: () => {
+    set((s) => {
+      if (s.shuffle) {
+        return { shuffle: false, repeatMode: 'all' }
+      }
+      if (s.repeatMode === 'all') {
+        return { shuffle: false, repeatMode: 'one' }
+      }
+      if (s.repeatMode === 'one') {
+        return { shuffle: true, repeatMode: 'all' }
+      }
+      return { shuffle: false, repeatMode: 'all' }
+    })
+    persistPlaybackSession(get(), true)
+  },
+
+  toggleLikeTrack: async (track: Track) => {
+    if (!window.vinylAPI) return
+    const prevLiked = Boolean(track.liked)
+    const targetLiked = !prevLiked
+
+    const applyLikedState = (likedVal: boolean) => {
+      set((s) => ({
+        selectedAlbum: s.selectedAlbum
+          ? {
+              ...s.selectedAlbum,
+              tracks: s.selectedAlbum.tracks?.map((t) =>
+                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+              )
+            }
+          : null,
+        selectedPlaylistTracks: s.selectedPlaylistTracks.map((t) =>
+          t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+        ),
+        selectedArtist: s.selectedArtist
+          ? {
+              ...s.selectedArtist,
+              hotTracks: s.selectedArtist.hotTracks.map((t) =>
+                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+              )
+            }
+          : null,
+        queue: s.queue.map((t) =>
+          t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+        ),
+        currentTrack:
+          s.currentTrack?.id === track.id && s.currentTrack?.source === track.source
+            ? { ...s.currentTrack, liked: likedVal }
+            : s.currentTrack,
+        searchResult: s.searchResult
+          ? {
+              ...s.searchResult,
+              tracks: s.searchResult.tracks.map((t) =>
+                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+              )
+            }
+          : null,
+        spaces: (() => {
+          const sp = s.spaces[track.source]
+          if (!sp?.exploreFeed) return s.spaces
+          const patchList = (list: Track[]) =>
+            list.map((t) =>
+              t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+            )
+          return {
+            ...s.spaces,
+            [track.source]: {
+              ...sp,
+              exploreFeed: {
+                ...sp.exploreFeed,
+                guessYouLike: patchList(sp.exploreFeed.guessYouLike),
+                daily30: patchList(sp.exploreFeed.daily30),
+                top30Days: patchList(sp.exploreFeed.top30Days),
+                similarTracks: patchList(sp.exploreFeed.similarTracks)
+              }
+            }
+          }
+        })()
+      }))
+    }
+
+    // Optimistic UI update for snappy feedback
+    applyLikedState(targetLiked)
+
+    try {
+      const res = await window.vinylAPI.toggleLikeTrack(track, targetLiked)
+      if (!res.ok) {
+        applyLikedState(prevLiked)
+        get().showToast(res.message || __t("Synchronization of collections failed, please check account login status"))
+        return
+      }
+      applyLikedState(res.liked)
+      if (res.message) get().showToast(res.message)
+    } catch {
+      applyLikedState(prevLiked)
+      get().showToast(__t("Synchronization of collections failed, please try again later."))
+    }
+  },
+
+  toggleCollectAlbum: async (album: Album) => {
+    if (!window.vinylAPI) return
+    const prevCollected = Boolean(album.isExplicitlyCollected)
+    const targetCollected = !prevCollected
+
+    const applyCollected = (val: boolean) => {
+      set((s) => ({
+        selectedAlbum:
+          s.selectedAlbum && s.selectedAlbum.id === album.id && s.selectedAlbum.source === album.source
+            ? { ...s.selectedAlbum, isExplicitlyCollected: val }
+            : s.selectedAlbum
+      }))
+    }
+
+    applyCollected(targetCollected)
+    try {
+      const res = await window.vinylAPI.toggleCollectAlbum(album, targetCollected)
+      if (!res.ok) {
+        applyCollected(prevCollected)
+        get().showToast(res.message || __t("Collection album synchronization failed"))
+        return
+      }
+      applyCollected(res.collected)
+      if (res.message) get().showToast(res.message)
+    } catch {
+      applyCollected(prevCollected)
+      get().showToast(__t("Collection album synchronization failed, please try again later."))
+    }
+  },
+
+  openPlaylistPicker: (track: Track) => {
+    set({ playlistPickerTrack: track })
+    if (!window.vinylAPI) return
+    const sp = get().spaces[track.source]
+    // Ensure playlists for the track's source are fresh & populated
+    if (!sp || sp.playlists.length === 0) {
+      void window.vinylAPI
+        .getPlaylists(track.source)
+        .then((playlists) => {
+          set((s) => ({
+            spaces: {
+              ...s.spaces,
+              [track.source]: {
+                ...s.spaces[track.source],
+                playlists
+              }
+            }
+          }))
+        })
+        .catch(() => {})
+    }
+  },
+
+  closePlaylistPicker: () => {
+    set({ playlistPickerTrack: null })
+  },
+
+  addTrackToPlaylist: async (playlist: Playlist, track: Track): Promise<PlaylistMutationResult> => {
+    if (!window.vinylAPI) {
+      return { ok: false, synced: false, message: __t("Interface not ready") }
+    }
+    try {
+      const res = await window.vinylAPI.addTrackToPlaylist(playlist, track)
+      if (!res.ok) {
+        get().showToast(res.message || __t("Failed to add to playlist"))
+        return res
+      }
+      // Update playlist count locally when newly added
+      if (!res.alreadyExists) {
+        set((s) => {
+          const sp = s.spaces[playlist.source]
+          if (!sp) return {}
+          return {
+            spaces: {
+              ...s.spaces,
+              [playlist.source]: {
+                ...sp,
+                playlists: sp.playlists.map((p) =>
+                  p.id === playlist.id ? { ...p, trackCount: p.trackCount + 1 } : p
+                )
+              }
+            }
+          }
+        })
+      }
+      // If added to the "Liked" playlist, also reflect liked state immediately on UI
+      if (playlist.isLikedPlaylist) {
+        set((s) => ({
+          currentTrack:
+            s.currentTrack?.id === track.id && s.currentTrack?.source === track.source
+              ? { ...s.currentTrack, liked: true }
+              : s.currentTrack,
+          queue: s.queue.map((t) =>
+            t.id === track.id && t.source === track.source ? { ...t, liked: true } : t
+          )
+        }))
+      }
+      if (res.message) get().showToast(res.message)
+      return res
+    } catch {
+      const errRes: PlaylistMutationResult = {
+        ok: false,
+        synced: false,
+        message: __t("Failed to add to playlist, please try again later")
+      }
+      get().showToast(errRes.message!)
+      return errRes
+    }
+  },
+
+  createPlaylistForSource: async (
+    source: MusicSource,
+    title: string,
+    trackToAdd?: Track | null
+  ): Promise<CreatePlaylistResult> => {
+    if (!window.vinylAPI) {
+      return { ok: false, message: __t("Interface not ready") }
+    }
+    try {
+      const res = await window.vinylAPI.createPlaylist(source, title)
+      if (!res.ok) {
+        get().showToast(res.message || __t("Failed to create playlist"))
+        return res
+      }
+      let created = res.playlist
+      // Refresh source playlists so new playlist is persisted in store
+      const refreshed = await window.vinylAPI.getPlaylists(source).catch(() => null)
+      if (refreshed && refreshed.length > 0) {
+        set((s) => ({
+          spaces: {
+            ...s.spaces,
+            [source]: {
+              ...s.spaces[source],
+              playlists: refreshed
+            }
+          }
+        }))
+        if (!created) {
+          created = refreshed.find((p) => p.title === title.trim() && !p.isLikedPlaylist)
+        }
+      } else if (created) {
+        set((s) => {
+          const sp = s.spaces[source]
+          return {
+            spaces: {
+              ...s.spaces,
+              [source]: {
+                ...sp,
+                playlists: [created!, ...sp.playlists.filter((p) => p.id !== created!.id)]
+              }
+            }
+          }
+        })
+      }
+
+      if (trackToAdd && created) {
+        const addRes = await get().addTrackToPlaylist(created, trackToAdd)
+        if (addRes.ok) {
+          return {
+            ok: true,
+            playlist: created,
+            message: __tTpl("Playlist \"{0}\" has been created and songs added", [created.title])
+          }
+        }
+      } else if (res.message) {
+        get().showToast(res.message)
+      }
+      return { ok: true, playlist: created, message: res.message }
+    } catch {
+      const errRes: CreatePlaylistResult = { ok: false, message: __t("Failed to create playlist, please try again later") }
+      get().showToast(errRes.message!)
+      return errRes
+    }
+  },
+
+  setVinylMaterial: async (vinylMaterial: VinylMaterial) => {
+    await get().updateSettings({ vinylMaterial })
+    syncMiniSnapshot(get(), true)
+  },
+
+  setDeckStyle: async (deckStyle: TurntableDeckStyle) => {
+    await get().updateSettings({ deckStyle })
+  },
+
+  setAbSideFlipEnabled: async (abSideFlipEnabled: boolean) => {
+    await get().updateSettings({ abSideFlipEnabled })
+  },
+
+  triggerManualSideFlip: async () => {
+    const { queue, queueIndex, playbackOriginTab, shuffle, isFlippingSide } = get()
+    if (isFlippingSide) return
+    const sideInfo = computeVinylSideInfo(queue, queueIndex, playbackOriginTab, shuffle)
+    if (!sideInfo.eligible) {
+      get().showToast(__t("The current queue must contain more than 6 sequential albums to support A/B side flipping."))
+      return
+    }
+    const targetSide: 'A' | 'B' = sideInfo.side === 'A' ? 'B' : 'A'
+    const targetIdx = targetSide === 'B' ? sideInfo.splitIndex : 0
+    if (sideFlipTimer) clearTimeout(sideFlipTimer)
+    audioEngine?.pause()
+    audioEngine?.playVinylFlipSfx()
+    set({ isFlippingSide: true, flipTargetSide: targetSide })
+    get().showToast(__tTpl("Flip vinyl record to Side {0}", [targetSide]))
+    await new Promise<void>((resolve) => {
+      sideFlipTimer = setTimeout(() => {
+        sideFlipTimer = null
+        resolve()
+      }, 900)
+    })
+    set({ isFlippingSide: false, flipTargetSide: null })
+    await get().playTrackList(queue, targetIdx, false, false, { crossfadeSec: 0 })
+  },
+
+  updateAudioDsp: async (partial: Partial<AudioDspSettings>) => {
+    const current = get().settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const next: AudioDspSettings = {
+      ...current,
+      ...partial,
+      eqBands: partial.eqBands ? normalizeEqBands(partial.eqBands) : normalizeEqBands(current.eqBands),
+      customEqPresets: partial.customEqPresets ?? current.customEqPresets ?? []
+    }
+    audioEngine?.updateDspSettings(next)
+    await get().updateSettings({ audioDsp: next })
+  },
+
+  selectEqPreset: async (presetId: string) => {
+    const current = get().settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const builtin = getBuiltinPresetGains(presetId)
+    const custom = (current.customEqPresets ?? []).find((p) => p.id === presetId)
+    const gains = builtin ?? custom?.gains ?? current.eqBands
+    await get().updateAudioDsp({
+      eqEnabled: presetId !== 'flat' ? true : current.eqEnabled,
+      eqPresetId: presetId,
+      eqBands: normalizeEqBands(gains)
+    })
+  },
+
+  setEqBandGain: async (bandIndex: number, db: number) => {
+    const current = get().settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const nextBands = normalizeEqBands(current.eqBands)
+    if (bandIndex < 0 || bandIndex >= nextBands.length) return
+    nextBands[bandIndex] = clampEqGain(db)
+    await get().updateAudioDsp({
+      eqEnabled: true,
+      eqPresetId: 'custom',
+      eqBands: nextBands
+    })
+  },
+
+  saveCustomEqPreset: async (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const current = get().settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const id = `custom_${Date.now()}`
+    const nextPresets = [
+      ...(current.customEqPresets ?? []),
+      { id, name: trimmed, gains: normalizeEqBands(current.eqBands) }
+    ]
+    await get().updateAudioDsp({
+      customEqPresets: nextPresets,
+      eqPresetId: id
+    })
+    get().showToast(__tTpl("Custom equalizer preset '{0}' saved", [trimmed]))
+  },
+
+  deleteCustomEqPreset: async (id: string) => {
+    const current = get().settings.audioDsp ?? DEFAULT_AUDIO_DSP
+    const nextPresets = (current.customEqPresets ?? []).filter((p) => p.id !== id)
+    await get().updateAudioDsp({
+      customEqPresets: nextPresets,
+      eqPresetId: current.eqPresetId === id ? 'custom' : current.eqPresetId
+    })
+  },
+
+  refreshAudioOutputDevices: async () => {
+    const devices = await VinylAudioEngine.listOutputDevices()
+    set({ audioOutputDevices: devices })
+  },
+
+  setAudioOutputDevice: async (deviceId: string) => {
+    const ok = await audioEngine?.setOutputDevice(deviceId)
+    await get().updateAudioDsp({ outputDeviceId: deviceId })
+    const label =
+      get().audioOutputDevices.find((d) => d.deviceId === deviceId)?.label || __t("System default audio output")
+    get().showToast(ok === false ? __t("Failed to switch output device, system default has been retained") : __tTpl("Output device switched: {0}", [label]))
+  },
+
+  setSleepTimer: (mode: SleepTimerMode, minutes = 30) => {
+    if (sleepTimerInterval) {
+      clearInterval(sleepTimerInterval)
+      sleepTimerInterval = null
+    }
+    audioEngine?.setSleepFadeMultiplier(1)
+
+    if (mode === 'off') {
+      set({ sleepTimer: { mode: 'off', endsAt: null, remainingSec: 0, label: '' } })
+      return
+    }
+    if (mode === 'end_of_track') {
+      set({
+        sleepTimer: { mode: 'end_of_track', endsAt: null, remainingSec: 0, label: __t("Stop playing this song") }
+      })
+      get().showToast(__t("The sleep timer has been set: automatically raise the needle to pause after the current track is played."))
+      return
+    }
+    if (mode === 'end_of_album') {
+      set({
+        sleepTimer: { mode: 'end_of_album', endsAt: null, remainingSec: 0, label: __t("Stop after finishing this article") }
+      })
+      get().showToast(__t("The sleep timer has been set: automatically raise the needle to pause after the album is played."))
+      return
+    }
+
+    const totalSec = Math.max(60, Math.round(minutes * 60))
+    const endsAt = Date.now() + totalSec * 1000
+    set({
+      sleepTimer: {
+        mode: 'minutes',
+        endsAt,
+        remainingSec: totalSec,
+        label: __tTpl("{0} minutes", [minutes])
+      }
+    })
+    get().showToast(__tTpl("The sleep timer has been started: it will fade out smoothly after {0} minutes and raise the hand to pause.", [minutes]))
+
+    sleepTimerInterval = setInterval(() => {
+      const st = get()
+      if (st.sleepTimer.mode !== 'minutes' || !st.sleepTimer.endsAt) {
+        if (sleepTimerInterval) clearInterval(sleepTimerInterval)
+        sleepTimerInterval = null
+        return
+      }
+      const rem = Math.max(0, Math.ceil((st.sleepTimer.endsAt - Date.now()) / 1000))
+      const factor = computeSleepFadeFactor(rem, 15)
+      audioEngine?.setSleepFadeMultiplier(factor)
+
+      if (rem <= 0) {
+        if (sleepTimerInterval) clearInterval(sleepTimerInterval)
+        sleepTimerInterval = null
+        audioEngine?.pause()
+        audioEngine?.setSleepFadeMultiplier(1)
+        set({ sleepTimer: { mode: 'off', endsAt: null, remainingSec: 0, label: '' } })
+        get().showToast(__t("The sleep timer has ended and the tone arm has been gently raised for you to pause."))
+        return
+      }
+
+      set({
+        sleepTimer: {
+          ...st.sleepTimer,
+          remainingSec: rem
+        }
+      })
+    }, 1000)
+  },
+
+  cancelSleepTimer: () => {
+    if (sleepTimerInterval) {
+      clearInterval(sleepTimerInterval)
+      sleepTimerInterval = null
+    }
+    audioEngine?.setSleepFadeMultiplier(1)
+    set({ sleepTimer: { mode: 'off', endsAt: null, remainingSec: 0, label: '' } })
+  },
+
+  toggleDesktopLyrics: async () => {
+    if (!window.vinylAPI) return
+    const open = await window.vinylAPI.toggleDesktopLyrics()
+    set({ isDesktopLyricsOpen: open })
+    if (open) {
+      syncDesktopLyricsSnapshot(get(), true)
+    }
+  },
+
+  setDesktopLyricsLocked: async (locked: boolean) => {
+    if (!window.vinylAPI) return
+    const next = await window.vinylAPI.setDesktopLyricsLocked(locked)
+    set({ isDesktopLyricsLocked: next })
+    get().showToast(next ? (window.vinylAPI.isMac ? __t("Desktop lyrics are locked and can be unlocked from the menu bar") : __t("Desktop lyrics have locked mouse penetration (can be unlocked from the top bar or tray)")) : __t("Unlocked desktop lyrics"))
+  },
+
+  updateDesktopLyricsSettings: async (partial: Partial<DesktopLyricsSettings>) => {
+    if (!window.vinylAPI) return
+    const saved = await window.vinylAPI.updateDesktopLyricsSettings(partial)
+    set((s) => ({
+      isDesktopLyricsLocked: Boolean(saved.locked),
+      settings: {
+        ...s.settings,
+        desktopLyrics: saved
+      }
+    }))
+    syncDesktopLyricsSnapshot(get(), true)
+  },
+
+  setAudioQuality: async (audioQuality: AudioQuality) => {
+    await get().updateSettings({ audioQuality })
+    const labels: Record<AudioQuality, string> = {
+      standard: __t("Standard sound quality (128k)"),
+      high: __t("Extremely high sound quality (320k)"),
+      lossless: __t("Lossless audio quality (FLAC)"),
+      hires: __t("Hi-Res high resolution")
+    }
+    get().showToast(__tTpl("Preferred sound quality switched: {0}", [labels[audioQuality]]))
+  },
+
+  previewSettings: (partial: Partial<AppSettings>) => {
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        ...partial,
+        sfx: { ...s.settings.sfx, ...(partial.sfx ?? {}) },
+        hotkeys: { ...s.settings.hotkeys, ...(partial.hotkeys ?? {}) }
+      }
+    }))
+  },
+
+  updateSettings: async (partial: Partial<AppSettings>) => {
+    const merged: AppSettings = {
+      ...get().settings,
+      ...partial,
+      sfx: { ...get().settings.sfx, ...(partial.sfx ?? {}) },
+      audioDsp: {
+        ...(get().settings.audioDsp ?? DEFAULT_AUDIO_DSP),
+        ...(partial.audioDsp ?? {})
+      },
+      desktopLyrics: {
+        ...(get().settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS),
+        ...(partial.desktopLyrics ?? {})
+      },
+      hotkeys: { ...get().settings.hotkeys, ...(partial.hotkeys ?? {}) }
+    }
+    audioEngine?.updateSfxSettings(merged.sfx)
+    if (merged.audioDsp) {
+      audioEngine?.updateDspSettings(merged.audioDsp)
+    }
+    set({ settings: merged })
+    if (partial.clipBackgroundEnabled !== undefined) {
+      if (merged.clipBackgroundEnabled !== false) {
+        get().enterClipPlaybackIfAvailable()
+      } else {
+        get().leaveClipPlayback()
+      }
+    }
+    if (!window.vinylAPI) return
+    const saved = await window.vinylAPI.saveSettings(partial)
+    audioEngine?.updateSfxSettings(saved.sfx)
+    if (saved.audioDsp) {
+      audioEngine?.updateDspSettings(saved.audioDsp)
+    }
+    set((s) => ({
+      settings: {
+        ...saved,
+        // Preserve any newer in-flight live slider/color value so async disk write never snaps UI backwards
+        buttonMaterialLevel: s.settings.buttonMaterialLevel ?? saved.buttonMaterialLevel,
+        buttonMaterial: s.settings.buttonMaterial ?? saved.buttonMaterial,
+        glassColorMode: s.settings.glassColorMode ?? saved.glassColorMode,
+        glassTintColor: s.settings.glassTintColor ?? saved.glassTintColor,
+        themeMode: s.settings.themeMode ?? saved.themeMode
+      }
+    }))
+  },
+
+  toggleLyrics: () => set((s) => ({ showLyrics: !s.showLyrics })),
+  toggleLyricTranslation: async () => {
+    const next = !get().settings.showLyricTranslation
+    await get().updateSettings({ showLyricTranslation: next })
+  },
+  setShowQueueDrawer: (open: boolean) => set({ showQueueDrawer: open }),
+  setShowSettings: (open: boolean) => set({ showSettings: open }),
+  openSourceHub: (tab?: MusicSource) =>
+    set((s) => ({ showSourceHub: true, sourceHubTab: tab ?? s.activeSource })),
+  closeSourceHub: () => {
+    const wasFirstRun = get().isFirstRunLogin || !get().settings.hasCompletedOnboarding
+    set({ showSourceHub: false, authModalSource: null, isFirstRunLogin: false })
+    if (wasFirstRun) {
+      void get().updateSettings({ hasCompletedOnboarding: true })
+    }
+  },
+  setSourceHubTab: (tab: MusicSource) => set({ sourceHubTab: tab }),
+  setAuthModalSource: (source: OnlineSource | null) =>
+    set(
+      source
+        ? { authModalSource: source, showSourceHub: true, sourceHubTab: source }
+        : { authModalSource: null, showSourceHub: false }
+    ),
+  toggleFullscreen: async () => {
+    if (!window.vinylAPI || get().isFullscreenTransitioning) return
+    set({ isFullscreenTransitioning: true })
+    await new Promise((r) => setTimeout(r, 130))
+    const next = await window.vinylAPI.toggleFullscreen()
+    set({ isFullscreen: next })
+    await new Promise((r) => setTimeout(r, 75))
+    set({ isFullscreenTransitioning: false })
+  }
+}))
+
+// The movie clip only owns playback while the full player view is on screen.
+// Entering the player switches to the clip's own soundtrack; leaving it maps the
+// clip timestamp back to the album track and hands playback back to the library deck.
+useAppStore.subscribe((state, previous) => {
+  if (state.activeView === previous.activeView) return
+  if (state.activeView === 'player') {
+    useAppStore.getState().enterClipPlaybackIfAvailable()
+  } else if (previous.activeView === 'player') {
+    useAppStore.getState().leaveClipPlayback()
+  }
+})

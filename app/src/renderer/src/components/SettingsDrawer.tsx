@@ -1,0 +1,1235 @@
+import { t as __t, tTpl as __tTpl, setLanguage } from '../i18n'
+import React, { useEffect, useRef, useState } from 'react'
+import {
+  AlignHorizontalJustifyCenter,
+  Monitor,
+  Moon,
+  MoveHorizontal,
+  MoveVertical,
+  Play,
+  Sparkles,
+  Sun,
+  X
+} from 'lucide-react'
+import type {
+  AudioQuality,
+  CacheStats,
+  CollageDriftDirection,
+  GlassColorMode,
+  ThemeMode,
+  VinylMaterial
+} from '../../../shared/types'
+import { useAppStore } from '../store/useAppStore'
+import {
+  BUTTON_MATERIAL_TIERS,
+  GLASS_COLOR_MODES,
+  GLASS_TINT_PRESETS,
+  clampMaterialLevel,
+  computeButtonMaterialVars,
+  resolveButtonMaterialLevel,
+  resolveButtonMaterialTier
+} from '../utils/buttonMaterial'
+import { formatBytes } from '../utils/formatTime'
+
+const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; desc: string }> = [
+  { id: 'dark', label: __t("Dark"), desc: __t("Deep obsidian") },
+  { id: 'light', label: __t("Light"), desc: __t("Bright gallery") },
+  { id: 'system', label: __t("System"), desc: __t("Match system") }
+]
+
+const QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> = [
+  { id: 'standard', label: __t("Standard"), desc: '128 kbps' },
+  { id: 'high', label: __t("Extremely high"), desc: '320 kbps' },
+  { id: 'lossless', label: __t("Lossless"), desc: 'FLAC' },
+  { id: 'hires', label: 'Hi-Res', desc: __t("High resolution master tape") }
+]
+
+const MATERIAL_OPTIONS: Array<{ id: VinylMaterial; label: string }> = [
+  { id: 'tinted', label: __t("Cover-tinted vinyl") },
+  { id: 'splatter', label: __t("Multicolor vinyl") },
+  { id: 'classic', label: __t("Classic black vinyl") },
+  { id: 'frosted', label: __t("Crystal CD") }
+]
+
+function shortcut(value: string): string {
+  if (!window.vinylAPI?.isMac) return value
+  return value.replace('CommandOrControl+', '⌘').replace('Control+', '⌃').replace('Command+', '⌘')
+    .replace('Alt+', '⌥').replace('Space', __t("Space")).replace('Right', '→').replace('Left', '←')
+}
+
+export const SettingsDrawer: React.FC = () => {
+  const show = useAppStore((s) => s.showSettings)
+  const settings = useAppStore((s) => s.settings)
+
+  const setShowSettings = useAppStore((s) => s.setShowSettings)
+  const setAudioQuality = useAppStore((s) => s.setAudioQuality)
+  const setVinylMaterial = useAppStore((s) => s.setVinylMaterial)
+  const previewSettings = useAppStore((s) => s.previewSettings)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const showToast = useAppStore((s) => s.showToast)
+
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
+  const [appInfo, setAppInfo] = useState<{
+    version: string
+    electron: string
+    chrome: string
+    platform: string
+  } | null>(null)
+  const [mounted, setMounted] = useState(show)
+  const [visible, setVisible] = useState(false)
+  const materialSaveTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (materialSaveTimerRef.current) {
+        window.clearTimeout(materialSaveTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (show) {
+      setMounted(true)
+      const raf1 = requestAnimationFrame(() => {
+        requestAnimationFrame(() => setVisible(true))
+      })
+      return () => cancelAnimationFrame(raf1)
+    } else {
+      setVisible(false)
+      const timer = setTimeout(() => setMounted(false), 320)
+      return () => clearTimeout(timer)
+    }
+  }, [show])
+
+  useEffect(() => {
+    if (!show || !window.vinylAPI) return
+    void window.vinylAPI.getCacheStats().then(setCacheStats)
+    void window.vinylAPI.getAppVersionInfo?.().then(setAppInfo)
+  }, [show])
+
+  if (!mounted) return null
+
+  const handleClearCache = async () => {
+    if (!window.vinylAPI) return
+    const next = await window.vinylAPI.clearCache()
+    setCacheStats(next)
+    showToast(__t("Cover and lyrics cache cleared"))
+  }
+
+  return (
+    <div
+      className={`drawer-backdrop settings-drawer-backdrop ${visible ? 'open' : ''}`}
+      onClick={() => setShowSettings(false)}
+    >
+      <div className={`settings-drawer ${visible ? 'open' : ''}`} onClick={(e) => e.stopPropagation()}>
+        <div className="settings-drawer-scroll">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <h2 style={{ fontSize: 18, fontWeight: 600 }}>{__t("Settings & Sources")}</h2>
+          <button className="tb-icon-btn" onClick={() => setShowSettings(false)}>
+            <X size={17} />
+          </button>
+        </div>
+
+        {/* 0. Interface language (Russian / English) */}
+        <section>
+          <div className="settings-section-head">
+            <h4 className="settings-section-title">{__t("Interface language")}</h4>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+            {(['ru', 'en'] as const).map((lang) => {
+              const active = (settings.appLanguage ?? 'ru') === lang
+              return (
+                <button
+                  key={lang}
+                  type="button"
+                  className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    if (active) return
+                    void (async () => {
+                      await updateSettings({ appLanguage: lang })
+                      setLanguage(lang)
+                      window.location.reload()
+                    })()
+                  }}
+                >
+                  {lang === 'ru' ? 'Русский' : 'English'}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* 0. Global Appearance Theme (Dark / Light / Follow System) */}
+        <section>
+          {(() => {
+            const themeMode: ThemeMode = settings.themeMode ?? 'dark'
+            const sysLight =
+              typeof window !== 'undefined' &&
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(prefers-color-scheme: light)').matches
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Appearance")}</h4>
+                  {themeMode === 'system' && (
+                    <span className="settings-pill-badge">
+                      {__t("Current system:")}{sysLight ? __t("Light") : __t("Dark")}
+                    </span>
+                  )}
+                </div>
+                <div className="settings-theme-grid">
+                  {THEME_OPTIONS.map((opt) => {
+                    const active = themeMode === opt.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`settings-theme-btn ${active ? 'active' : ''}`}
+                        onClick={() => void updateSettings({ themeMode: opt.id })}
+                        title={opt.desc}
+                      >
+                        {opt.id === 'dark' ? (
+                          <Moon size={15} />
+                        ) : opt.id === 'light' ? (
+                          <Sun size={15} />
+                        ) : (
+                          <Monitor size={15} />
+                        )}
+                        <span>{opt.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 3. Custom Online Audio Quality */}
+        <section>
+          <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
+            {__t("Online audio quality (falls back automatically if unavailable)")}</h4>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            {QUALITY_OPTIONS.map((q) => {
+              const active = settings.audioQuality === q.id
+              return (
+                <button
+                  key={q.id}
+                  onClick={() => void setAudioQuality(q.id)}
+                  className={`settings-opt-card ${active ? 'active' : ''}`}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{q.label}</div>
+                  <div className="settings-sub-meta">{q.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* 4. Default Vinyl Material */}
+        <section>
+          <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
+            {__t("Default vinyl record material")}</h4>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            {MATERIAL_OPTIONS.map((m) => {
+              const active = settings.vinylMaterial === m.id
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => void setVinylMaterial(m.id)}
+                  className={`settings-opt-chip ${active ? 'active' : ''}`}
+                >
+                  {m.label}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+
+        {/* 4.2 Global Button & Liquid Glass Material (0..100 + Color Mode) */}
+        <section>
+          {(() => {
+            const level = resolveButtonMaterialLevel(settings)
+            const activeTier = resolveButtonMaterialTier(level)
+            const glassColorMode: GlassColorMode = settings.glassColorMode ?? 'ambient'
+            const glassTintColor = settings.glassTintColor ?? '#4f9cf9'
+            const resolvedTheme: 'dark' | 'light' =
+              document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+            const previewStyle = computeButtonMaterialVars(level, {
+              colorMode: glassColorMode,
+              tintColor: glassTintColor,
+              resolvedTheme
+            })
+            const activeColorMeta =
+              GLASS_COLOR_MODES.find((m) => m.id === glassColorMode) ?? GLASS_COLOR_MODES[1]
+
+            const applyMaterialLevel = (nextRaw: number, immediatePersist: boolean) => {
+              const clamped = clampMaterialLevel(nextRaw)
+              const tier = resolveButtonMaterialTier(clamped)
+              const patch = { buttonMaterialLevel: clamped, buttonMaterial: tier.id }
+              if (materialSaveTimerRef.current) {
+                window.clearTimeout(materialSaveTimerRef.current)
+                materialSaveTimerRef.current = null
+              }
+              if (immediatePersist) {
+                void updateSettings(patch)
+              } else {
+                previewSettings(patch)
+                materialSaveTimerRef.current = window.setTimeout(() => {
+                  materialSaveTimerRef.current = null
+                  void updateSettings(patch)
+                }, 140)
+              }
+            }
+
+            const applyTintColor = (nextHex: string, immediatePersist: boolean) => {
+              const patch = { glassColorMode: 'tinted' as GlassColorMode, glassTintColor: nextHex }
+              if (materialSaveTimerRef.current) {
+                window.clearTimeout(materialSaveTimerRef.current)
+                materialSaveTimerRef.current = null
+              }
+              if (immediatePersist) {
+                void updateSettings(patch)
+              } else {
+                previewSettings(patch)
+                materialSaveTimerRef.current = window.setTimeout(() => {
+                  materialSaveTimerRef.current = null
+                  void updateSettings(patch)
+                }, 140)
+              }
+            }
+
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Global buttons and liquid glass material")}</h4>
+                  <span className="settings-pill-badge">
+                    {activeTier.label} · {level}
+                  </span>
+                </div>
+
+                <div className="btn-mat-panel">
+                  {/* Live Optical Swatch Stage */}
+                  <div
+                    className="btn-mat-preview-stage"
+                    data-btn-material={activeTier.id}
+                    data-glass-color={glassColorMode}
+                    style={previewStyle}
+                  >
+                    <div className="btn-mat-orb orb-a" aria-hidden="true" />
+                    <div className="btn-mat-orb orb-b" aria-hidden="true" />
+                    <div className="btn-mat-orb orb-c" aria-hidden="true" />
+                    <div className="btn-mat-grid-lines" aria-hidden="true" />
+                    <div className="btn-mat-preview-row">
+                      <button
+                        type="button"
+                        className="glass-circle-btn btn-mat-sample-circle"
+                        title={__t("Hover or press to experience the refraction of liquid glass and the rebound of water droplets")}
+                      >
+                        <Sparkles size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="shelf-collage-btn btn-mat-sample-pill"
+                        title={__t("Hover or press to experience the refraction of liquid glass and the rebound of water droplets")}
+                      >
+                        {__t("Album Wall")}</button>
+                      <button
+                        type="button"
+                        className="detail-action-pill btn-mat-sample-play"
+                        title={__t("Hover or press to experience the refraction of liquid glass and the rebound of water droplets")}
+                      >
+                        <Play size={12} fill="currentColor" />
+                        <span>{__t("Play")}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Continuous 0-100 Material Slider (Opaque -> High-Clarity Glass) */}
+                  <div className="btn-mat-slider-wrap">
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("0 · Impervious to entities")}</span>
+                      <span>{__t("Highly transparent glass · 100")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={level}
+                      onChange={(e) => applyMaterialLevel(Number(e.target.value), false)}
+                      onPointerUp={(e) =>
+                        applyMaterialLevel(Number((e.target as HTMLInputElement).value), true)
+                      }
+                      onKeyUp={(e) =>
+                        applyMaterialLevel(Number((e.target as HTMLInputElement).value), true)
+                      }
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Global button material gear (0-100)")}
+                    />
+                  </div>
+
+                  {/* 5 Quick Preset Chips (0 / 25 / 50 / 75 / 100) */}
+                  <div className="btn-mat-tier-grid">
+                    {BUTTON_MATERIAL_TIERS.map((tier) => {
+                      const isSel = tier.id === activeTier.id
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          className={`btn-mat-tier-chip ${isSel ? 'active' : ''}`}
+                          onClick={() => applyMaterialLevel(tier.level, true)}
+                          title={__tTpl("{0} (position {1})", [tier.desc, tier.level])}
+                        >
+                          {tier.short}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Liquid Glass Color Transmission Mode (Pure Clear vs Ambient Refract vs Custom Tint) */}
+                  <div className="btn-mat-color-block">
+                    <div className="btn-mat-color-head">
+                      <span>{__t("Glass transparent mode")}</span>
+                      <span className="btn-mat-color-cur">{activeColorMeta.label}</span>
+                    </div>
+                    <div className="btn-mat-color-grid">
+                      {GLASS_COLOR_MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`btn-mat-tier-chip ${glassColorMode === m.id ? 'active' : ''}`}
+                          onClick={() => void updateSettings({ glassColorMode: m.id })}
+                          title={m.desc}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {glassColorMode === 'tinted' && (
+                      <div className="btn-mat-tint-row">
+                        {GLASS_TINT_PRESETS.map((swatch) => {
+                          const isCur = glassTintColor.toLowerCase() === swatch.hex.toLowerCase()
+                          return (
+                            <button
+                              key={swatch.hex}
+                              type="button"
+                              className={`btn-mat-swatch ${isCur ? 'active' : ''}`}
+                              style={{ background: swatch.hex }}
+                              onClick={() => applyTintColor(swatch.hex, true)}
+                              title={swatch.label}
+                              aria-label={__tTpl("Glass tint: {0}", [swatch.label])}
+                            />
+                          )
+                        })}
+                        <label
+                          className="btn-mat-swatch-custom"
+                          title={__t("Custom glass tint")}
+                          style={{ borderColor: glassTintColor }}
+                        >
+                          <span style={{ background: glassTintColor }} />
+                          <input
+                            type="color"
+                            value={glassTintColor}
+                            onChange={(e) => applyTintColor(e.target.value, false)}
+                            onBlur={(e) => applyTintColor(e.target.value, true)}
+                            aria-label={__t("Custom glass tint")}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.45 Album / Playlist Detail & Search Play Auto-Jump Behavior */}
+        <section>
+          {(() => {
+            const autoOpen = settings.detailPlayAutoOpenPlayer !== false
+            const jumpOptions = [
+              { id: true, label: __t("Open player") },
+              { id: false, label: __t("Stay on current view") }
+            ] as const
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Open on play/select")}</h4>
+                  <span className="settings-pill-badge">
+                    {autoOpen ? __t("Auto-open player") : __t("Stay on page")}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 8
+                    }}
+                  >
+                    {jumpOptions.map((opt) => {
+                      const active = autoOpen === opt.id
+                      return (
+                        <button
+                          key={String(opt.id)}
+                          type="button"
+                          onClick={() =>
+                            void updateSettings({ detailPlayAutoOpenPlayer: opt.id })
+                          }
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.5 Player Lyrics Display Settings */}
+        <section>
+          <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
+            {__t("Player page lyrics")}</h4>
+          <div className="settings-group-box">
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Real-time lyrics below the album and turntable")}</span>
+              <input
+                type="checkbox"
+                checked={settings.showStageLyrics}
+                onChange={(e) => void updateSettings({ showStageLyrics: e.target.checked })}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Auto-translate foreign lyrics to Russian")}</span>
+              <input
+                type="checkbox"
+                checked={settings.showLyricTranslation}
+                onChange={(e) => void updateSettings({ showLyricTranslation: e.target.checked })}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Always expand bottom control dock")}</span>
+              <input
+                type="checkbox"
+                checked={settings.pinPlayerDockExpanded}
+                onChange={(e) => void updateSettings({ pinPlayerDockExpanded: e.target.checked })}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Show full-screen clip when available (V)")}</span>
+              <input
+                type="checkbox"
+                checked={settings.clipBackgroundEnabled !== false}
+                onChange={(e) => void updateSettings({ clipBackgroundEnabled: e.target.checked })}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Large clip subtitles (T)")}</span>
+              <input
+                type="checkbox"
+                checked={settings.clipLyricsVisible !== false}
+                onChange={(e) => void updateSettings({ clipLyricsVisible: e.target.checked })}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+              <span>{__t("Russian subtitle translation in clips (R)")}</span>
+              <input
+                type="checkbox"
+                checked={settings.clipLyricsLanguage === 'ru'}
+                onChange={(e) => void updateSettings({ clipLyricsLanguage: e.target.checked ? 'ru' : 'original' })}
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* 4.55 Album Wall Background Auto-Scroll Direction & Speed (0–100 aligned scale) */}
+        <section>
+          {(() => {
+            const rawSpeed = settings.collageDriftSpeed ?? 50
+            const speedLevel = Math.max(0, Math.min(100, Math.round(rawSpeed)))
+            const driftDirection: CollageDriftDirection =
+              settings.collageDriftDirection === 'vertical' ? 'vertical' : 'horizontal'
+            const speedPresets = [
+              { label: __t("Still"), value: 0 },
+              { label: __t("Breeze"), value: 25 },
+              { label: __t("Standard"), value: 50 },
+              { label: __t("Brisk"), value: 75 },
+              { label: __t("Extreme speed"), value: 100 }
+            ]
+            const nearestPreset = speedPresets.reduce((best, item) =>
+              Math.abs(item.value - speedLevel) < Math.abs(best.value - speedLevel) ? item : best
+            )
+            const directionOptions: Array<{
+              id: CollageDriftDirection
+              label: string
+              icon: React.ReactNode
+            }> = [
+              { id: 'horizontal', label: __t("Horizontal scroll"), icon: <MoveHorizontal size={14} /> },
+              { id: 'vertical', label: __t("Vertical scroll"), icon: <MoveVertical size={14} /> }
+            ]
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Album wall background scroll")}</h4>
+                  <span className="settings-pill-badge">
+                    {speedLevel === 0
+                      ? __t("Still · 0")
+                      : `${driftDirection === 'vertical' ? __t('Vertical') : __t('Horizontal')} · ${nearestPreset.label} ${speedLevel}`}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 8,
+                      marginBottom: 10
+                    }}
+                  >
+                    {directionOptions.map((opt) => {
+                      const active = driftDirection === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void updateSettings({ collageDriftDirection: opt.id })}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            padding: '8px 10px'
+                          }}
+                          title={
+                            opt.id === 'vertical'
+                              ? __t("Switch to vertical scrolling from bottom to top")
+                              : __t("Switch to parallel scrolling from left to right")
+                          }
+                        >
+                          {opt.icon}
+                          <span>{opt.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="btn-mat-slider-wrap">
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("0 · Still")}</span>
+                      <span>{__t("Extreme speed · 100")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={speedLevel}
+                      onChange={(e) => {
+                        const val = Number(e.target.value)
+                        previewSettings({ collageDriftSpeed: val })
+                      }}
+                      onPointerUp={(e) =>
+                        void updateSettings({
+                          collageDriftSpeed: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      onKeyUp={(e) =>
+                        void updateSettings({
+                          collageDriftSpeed: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Album wall background scrolling speed (0-100)")}
+                    />
+                  </div>
+                  <div className="btn-mat-tier-grid">
+                    {speedPresets.map((preset) => {
+                      const active =
+                        speedLevel === preset.value ||
+                        (preset.value > 0 && nearestPreset.value === preset.value && speedLevel > 0)
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => void updateSettings({ collageDriftSpeed: preset.value })}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                          title={__tTpl("Scroll speed {0}", [preset.value])}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.58 Album Wall Idle Mouse Cursor Auto-Hide */}
+        <section>
+          {(() => {
+            const autoHideEnabled = settings.collageCursorAutoHide !== false
+            const hideSec = Math.max(1, Math.min(13, Math.round(settings.collageCursorHideSec ?? 4)))
+            const hidePresets = [1, 4, 7, 10, 13]
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Album wall automatically hides mouse cursor")}</h4>
+                  <span className="settings-pill-badge">
+                    {autoHideEnabled ? __tTpl("Hide after {0} seconds", [hideSec]) : __t("Closed")}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <label
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 13
+                    }}
+                  >
+                    <span>{__t("Automatically hide the cursor after a period of time")}</span>
+                    <input
+                      type="checkbox"
+                      checked={autoHideEnabled}
+                      onChange={(e) =>
+                        void updateSettings({ collageCursorAutoHide: e.target.checked })
+                      }
+                    />
+                  </label>
+                  <div
+                    className="btn-mat-slider-wrap"
+                    style={{ opacity: autoHideEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("1 second")}</span>
+                      <span>{__t("13 seconds")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={13}
+                      step={1}
+                      disabled={!autoHideEnabled}
+                      value={hideSec}
+                      onChange={(e) => {
+                        previewSettings({ collageCursorHideSec: Number(e.target.value) })
+                      }}
+                      onPointerUp={(e) =>
+                        void updateSettings({
+                          collageCursorHideSec: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      onKeyUp={(e) =>
+                        void updateSettings({
+                          collageCursorHideSec: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Album wall automatically hides mouse cursor delay (seconds)")}
+                    />
+                  </div>
+                  <div
+                    className="btn-mat-tier-grid"
+                    style={{ opacity: autoHideEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    {hidePresets.map((sec) => {
+                      const active = autoHideEnabled && hideSec === sec
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          disabled={!autoHideEnabled}
+                          onClick={() => void updateSettings({ collageCursorHideSec: sec })}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                        >
+                          {sec} {" "}{__t("Seconds")}</button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.59 Dynamic Island Floating Bar, Size (50%-120%) & Lyric Font Weight — Unified Card */}
+        <section>
+          {(() => {
+            const islandEnabled = Boolean(settings.dynamicIslandEnabled)
+            const islandScale = Math.max(
+              50,
+              Math.min(120, Math.round(settings.dynamicIslandScale ?? 100))
+            )
+            const scalePresets = [50, 70, 85, 100, 120]
+            // Piecewise-linear mapping [50,70,85,100,120] <-> [0,250,500,750,1000] so every preset chip aligns dead-center
+            const scaleToSliderPos = (pct: number): number => {
+              for (let i = 0; i < scalePresets.length - 1; i++) {
+                const a = scalePresets[i]
+                const b = scalePresets[i + 1]
+                if (pct <= b) {
+                  return Math.round((i + (pct - a) / (b - a)) * 250)
+                }
+              }
+              return 1000
+            }
+            const sliderPosToScale = (pos: number): number => {
+              const clamped = Math.max(0, Math.min(1000, pos))
+              const seg = Math.min(scalePresets.length - 2, Math.floor(clamped / 250))
+              const t = (clamped - seg * 250) / 250
+              return Math.round(
+                scalePresets[seg] + t * (scalePresets[seg + 1] - scalePresets[seg])
+              )
+            }
+
+            const weight = Math.max(
+              300,
+              Math.min(700, Math.round((settings.lyricFontWeight ?? 600) / 100) * 100)
+            )
+            const weightPresets = [
+              { label: __t("Fine body"), value: 300 },
+              { label: __t("Regular"), value: 400 },
+              { label: __t("Medium"), value: 500 },
+              { label: __t("Semi-thick"), value: 600 },
+              { label: __t("Bold"), value: 700 }
+            ]
+            const activeWeightLabel =
+              weightPresets.find((p) => p.value === weight)?.label ?? `${weight}`
+
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Dynamic Island and lyrics over windows")}</h4>
+                  <span className="settings-pill-badge">
+                    {islandEnabled ? `${islandScale}%` : __t("Closed")} · {activeWeightLabel}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <label
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 13
+                    }}
+                  >
+                    <span>{__t("\"Smart Island\" floating bar at the top of the screen (available when minimized)")}</span>
+                    <input
+                      type="checkbox"
+                      checked={islandEnabled}
+                      onChange={(e) =>
+                        void updateSettings({ dynamicIslandEnabled: e.target.checked })
+                      }
+                    />
+                  </label>
+                  <div
+                    className="btn-mat-slider-wrap"
+                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("Small · 50%")}</span>
+                      <span>{__t("Large · 120%")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1000}
+                      step={1}
+                      disabled={!islandEnabled}
+                      value={scaleToSliderPos(islandScale)}
+                      onChange={(e) => {
+                        const val = sliderPosToScale(Number(e.target.value))
+                        previewSettings({ dynamicIslandScale: val })
+                        window.vinylAPI?.previewIslandScale(val)
+                      }}
+                      onPointerUp={(e) => {
+                        const val = sliderPosToScale(Number((e.target as HTMLInputElement).value))
+                        void updateSettings({ dynamicIslandScale: val })
+                      }}
+                      onKeyUp={(e) => {
+                        const val = sliderPosToScale(Number((e.target as HTMLInputElement).value))
+                        void updateSettings({ dynamicIslandScale: val })
+                      }}
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Dynamic Island scale (50%-120%)")}
+                    />
+                  </div>
+                  <div
+                    className="btn-mat-tier-grid"
+                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    {scalePresets.map((pct) => {
+                      const active = islandEnabled && islandScale === pct
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          disabled={!islandEnabled}
+                          onClick={() => {
+                            window.vinylAPI?.previewIslandScale(pct)
+                            void updateSettings({ dynamicIslandScale: pct })
+                          }}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                        >
+                          {pct}%
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div
+                    className="settings-inline-action-row"
+                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    <span className="settings-inline-action-label">{__t("Appearance skin")}</span>
+                    <div className="settings-skin-pills">
+                      {(
+                        [
+                          { id: 'classic', label: __t("Classic Dynamic Island") },
+                          { id: 'vinyl-peek', label: __t("Semicircle vinyl") },
+                          { id: 'ribbon', label: __t("Glass ribbon") }
+                        ] as const
+                      ).map((skin) => {
+                        const active = (settings.dynamicIslandSkin ?? 'classic') === skin.id
+                        return (
+                          <button
+                            key={skin.id}
+                            type="button"
+                            disabled={!islandEnabled}
+                            className={`settings-skin-pill ${active ? 'active' : ''}`}
+                            onClick={() => void updateSettings({ dynamicIslandSkin: skin.id })}
+                          >
+                            {skin.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div
+                    className="settings-inline-action-row"
+                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
+                  >
+                    <span className="settings-inline-action-label">{__t("Return to position")}</span>
+                    <button
+                      type="button"
+                      disabled={!islandEnabled}
+                      className="settings-inline-action-btn"
+                      onClick={() => {
+                        void window.vinylAPI?.centerDynamicIsland().then((ok) => {
+                          if (ok) showToast(__t("Dynamic Island centered at the top of the screen"))
+                        })
+                      }}
+                    >
+                      <AlignHorizontalJustifyCenter size={13} />
+                      <span>{__t("One click to center")}</span>
+                    </button>
+                  </div>
+
+                  <div className="settings-panel-divider" />
+
+                  <div className="settings-sub-head">
+                    <span>{__t("Lyrics font weight")}</span>
+                    <span className="settings-sub-value">
+                      {activeWeightLabel} · {weight}
+                    </span>
+                  </div>
+                  <div className="btn-mat-slider-wrap">
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("Fine body · 300")}</span>
+                      <span>{__t("Bold · 700")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={300}
+                      max={700}
+                      step={100}
+                      value={weight}
+                      onChange={(e) => {
+                        const val = Number(e.target.value)
+                        previewSettings({ lyricFontWeight: val })
+                      }}
+                      onPointerUp={(e) =>
+                        void updateSettings({
+                          lyricFontWeight: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      onKeyUp={(e) =>
+                        void updateSettings({
+                          lyricFontWeight: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Lyrics font weight (300-700)")}
+                    />
+                  </div>
+                  <div className="btn-mat-tier-grid">
+                    {weightPresets.map((preset) => {
+                      const active = weight === preset.value
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => void updateSettings({ lyricFontWeight: preset.value })}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                          style={{ fontWeight: preset.value }}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.6 Player Corner Buttons Idle Auto-Hide Delay */}
+        <section>
+          {(() => {
+            const rawSec = Number(settings.zenAutoFadeSec ?? 3)
+            const fadeSec = Math.max(0, Math.min(12, Math.round(rawSec)))
+            const fadePresets = [
+              { label: __t("Always"), value: 0 },
+              { label: __t("3 seconds"), value: 3 },
+              { label: __t("6 seconds"), value: 6 },
+              { label: __t("9 seconds"), value: 9 },
+              { label: __t("12 seconds"), value: 12 }
+            ]
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Auto-hide player page buttons")}</h4>
+                  <span className="settings-pill-badge">
+                    {fadeSec <= 0 ? __t("Always show") : __tTpl("Hide after {0} seconds", [fadeSec])}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <div className="btn-mat-slider-wrap">
+                    <div className="btn-mat-slider-ends">
+                      <span>{__t("0·Resident")}</span>
+                      <span>{__t("12 seconds")}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={12}
+                      step={1}
+                      value={fadeSec}
+                      onChange={(e) => {
+                        previewSettings({ zenAutoFadeSec: Number(e.target.value) })
+                      }}
+                      onPointerUp={(e) =>
+                        void updateSettings({
+                          zenAutoFadeSec: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      onKeyUp={(e) =>
+                        void updateSettings({
+                          zenAutoFadeSec: Number((e.target as HTMLInputElement).value)
+                        })
+                      }
+                      className="btn-mat-range is-aligned-5"
+                      aria-label={__t("Auto-hide player buttons after idle (sec)")}
+                    />
+                  </div>
+                  <div className="btn-mat-tier-grid">
+                    {fadePresets.map((preset) => {
+                      const active = fadeSec === preset.value
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => void updateSettings({ zenAutoFadeSec: preset.value })}
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                        >
+                          {preset.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.65 Gallery Depth Clock Screensaver Idle Auto-Enter */}
+        <section>
+          {(() => {
+            const idleSec = Math.max(0, Math.round(settings.clockScreensaverIdleSec ?? 0))
+            const presets = [
+              { label: __t("Manual only"), value: 0 },
+              { label: __t("1 minute"), value: 60 },
+              { label: __t("3 minutes"), value: 180 },
+              { label: __t("5 minutes"), value: 300 }
+            ]
+            const activeLabel =
+              presets.find((p) => p.value === idleSec)?.label ?? __tTpl("{0} seconds", [idleSec])
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">{__t("Depth of field large clock standby screensaver")}</h4>
+                  <span className="settings-pill-badge">{activeLabel}</span>
+                </div>
+                <div className="btn-mat-panel">
+                  <div className="settings-sub-head" style={{ marginBottom: 4 }}>
+                    <span>{__t("Auto screensaver after idle")}</span>
+                    <span className="settings-sub-value">{__t("You can also enter the appearance workshop with one click")}</span>
+                  </div>
+                  <div className="btn-mat-tier-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+                    {presets.map((p) => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        onClick={() => void updateSettings({ clockScreensaverIdleSec: p.value })}
+                        className={`btn-mat-tier-chip ${idleSec === p.value ? 'active' : ''}`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 5. Vinyl Analog SFX */}
+        <section>
+          <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
+            {__t("Skeuomorphic vinyl sound effects")}</h4>
+          <div className="settings-group-box">
+            <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+              <span>{__t("Slight black glue fried beans background noise")}</span>
+              <input
+                type="checkbox"
+                checked={settings.sfx.crackleEnabled}
+                onChange={(e) =>
+                  void updateSettings({ sfx: { ...settings.sfx, crackleEnabled: e.target.checked } })
+                }
+              />
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.sfx.crackleVolume}
+              disabled={!settings.sfx.crackleEnabled}
+              onChange={(e) =>
+                void updateSettings({
+                  sfx: { ...settings.sfx, crackleVolume: Number(e.target.value) }
+                })
+              }
+            />
+            <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+              <span>{__t("Tone arm needle click sound")}</span>
+              <input
+                type="checkbox"
+                checked={settings.sfx.needleDropEnabled}
+                onChange={(e) =>
+                  void updateSettings({
+                    sfx: { ...settings.sfx, needleDropEnabled: e.target.checked }
+                  })
+                }
+              />
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.sfx.needleDropVolume}
+              disabled={!settings.sfx.needleDropEnabled}
+              onChange={(e) =>
+                void updateSettings({
+                  sfx: { ...settings.sfx, needleDropVolume: Number(e.target.value) }
+                })
+              }
+            />
+          </div>
+        </section>
+
+        {/* 6. Desktop & Tray & Cache */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h4 className="settings-section-title">{__t("Desktop behavior and caching")}</h4>
+
+          <label className="settings-list-card" style={{ fontSize: 13 }}>
+            <span>{window.vinylAPI?.isMac ? __t("Continue running in the background after closing the main window (⌘Q to exit)") : __t("Minimize to system tray when closing window")}</span>
+            <input
+              type="checkbox"
+              checked={settings.minimizeToTray}
+              onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })}
+            />
+          </label>
+
+          {window.vinylAPI?.isMac && (
+            <label className="settings-list-card" style={{ fontSize: 13 }}>
+              <div>
+                <div>{__t("Matching dynamic covers and translations for local music networking")}</div>
+                <div className="settings-sub-meta" style={{ marginTop: 4 }}>
+                  {__t("When enabled, the player fetches track metadata from the active source and translates lyrics.")}</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.localOnlineLookup)}
+                onChange={(e) => void updateSettings({ localOnlineLookup: e.target.checked })}
+              />
+            </label>
+          )}
+
+          <div className="settings-group-box settings-hotkey-box">
+            <div>{__t("Global play/pause:")}{shortcut(settings.hotkeys.playPause)}</div>
+            <div>{__t("Global next/previous song:")}{shortcut(settings.hotkeys.nextTrack)} / {shortcut(settings.hotkeys.prevTrack)}</div>
+          </div>
+
+          <div className="settings-list-card">
+            <div style={{ fontSize: 12 }}>
+              <div>{__t("Cover and lyrics local cache")}</div>
+              <div className="settings-sub-meta" style={{ marginTop: 2 }}>
+                {cacheStats
+                  ? __tTpl("{0} covers · {1} lyrics · {2}", [cacheStats.coverCount, cacheStats.lyricCount, formatBytes(cacheStats.totalBytes)])
+                  : __t("Statistical...")}
+              </div>
+            </div>
+            <button
+              className="secondary-pill-btn"
+              style={{ padding: '6px 12px', fontSize: 12 }}
+              onClick={() => void handleClearCache()}
+            >
+              {__t("Clear cache")}</button>
+          </div>
+        </section>
+
+        {/* 7. About & Version Info */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h4 className="settings-section-title">{__t("Version information")}</h4>
+          <div className="settings-list-card settings-version-card">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>
+                {__t("Vinyl desktop player")}</div>
+              <div className="settings-sub-meta">
+                {appInfo
+                  ? `Electron ${appInfo.electron} · Chromium ${appInfo.chrome}`
+                  : __t("Desktop-level immersive vinyl music client")}
+              </div>
+            </div>
+            <span className="settings-version-pill">
+              v{appInfo?.version ?? '1.4.4'}
+            </span>
+          </div>
+        </section>
+        </div>
+      </div>
+    </div>
+  )
+}

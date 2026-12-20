@@ -1,0 +1,379 @@
+import type {
+  Album,
+  AlbumShelfResult,
+  ArtistDetail,
+  AudioQuality,
+  AuthStatus,
+  ExploreFeed,
+  LyricResult,
+  Playlist,
+  SearchResult,
+  StreamResolution,
+  Track
+} from '../../shared/types'
+import { streamProxy } from '../protocol/streamProxy'
+import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
+import { fetchLrclibLyrics } from './sharedLyrics'
+import type { OnlineMusicProvider, ProviderContext } from './types'
+
+const API = 'https://api.music.yandex.net'
+const UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+
+function coverUrl(uri?: string, size = '400x400'): string | undefined {
+  if (!uri) return undefined
+  const raw = uri.startsWith('http') ? uri : `https://${uri}`
+  return raw.replace(/%%/g, size)
+}
+
+function artistsName(raw: any): string {
+  const list = Array.isArray(raw?.artists) ? raw.artists : Array.isArray(raw?.artist) ? [raw.artist] : []
+  const names = list.map((a: any) => String(a?.name ?? '').trim()).filter(Boolean)
+  return names.length > 0 ? names.join(', ') : 'Неизвестный исполнитель'
+}
+
+function mapTrack(raw: any): Track {
+  const album = Array.isArray(raw?.albums) ? raw.albums[0] : undefined
+  return {
+    id: String(raw?.realId ?? raw?.id ?? ''),
+    source: 'yandex',
+    title: String(raw?.title ?? 'Неизвестный трек'),
+    artist: artistsName(raw),
+    albumId: album?.id ? String(album.id) : `ya-album-${raw?.id ?? 'none'}`,
+    albumTitle: String(album?.title ?? 'Yandex Music'),
+    duration: Math.round(Number(raw?.durationMs ?? 0) / 1000),
+    trackNo: raw?.trackPosition ? Number(raw.trackPosition.index ?? raw.trackPosition) : undefined,
+    year: album?.year ? Number(album.year) : undefined,
+    genre: Array.isArray(album?.genre) ? String(album.genre[0] ?? '') : undefined,
+    coverUrl: coverUrl(raw?.coverUri ?? raw?.ogImage ?? album?.coverUri),
+    extra: {
+      yandexId: String(raw?.id ?? raw?.realId ?? ''),
+      coverUri: String(album?.coverUri ?? raw?.coverUri ?? '')
+    }
+  }
+}
+
+function mapAlbum(raw: any): Album {
+  return makeAlbum('yandex', {
+    id: String(raw?.id ?? ''),
+    title: String(raw?.title ?? 'Неизвестный альбом'),
+    artist: artistsName(raw),
+    coverUrl: coverUrl(raw?.coverUri),
+    year: raw?.year ? Number(raw.year) : undefined,
+    genre: Array.isArray(raw?.genre) ? String(raw.genre[0] ?? '') : raw?.genre ? String(raw.genre) : undefined,
+    trackCount: Number(raw?.trackCount ?? 0),
+    extra: { coverUri: String(raw?.coverUri ?? '') }
+  })
+}
+
+function mapPlaylist(raw: any): Playlist {
+  const owner = raw?.owner ?? {}
+  const uid = owner.uid ?? owner.login ?? raw?.uid ?? '0'
+  const kind = raw?.kind ?? raw?.playlistUuid ?? raw?.id
+  return {
+    id: `${uid}:${kind}`,
+    source: 'yandex',
+    title: String(raw?.title ?? 'Плейлист'),
+    creator: String(owner.name ?? owner.login ?? 'Yandex Music'),
+    description: raw?.description ? String(raw.description) : undefined,
+    coverUrl: coverUrl(raw?.cover?.uri ?? raw?.coverUri),
+    trackCount: Number(raw?.trackCount ?? 0)
+  }
+}
+
+function mapArtist(raw: any) {
+  return {
+    id: String(raw?.id ?? ''),
+    source: 'yandex' as const,
+    name: String(raw?.name ?? 'Неизвестный исполнитель'),
+    avatarUrl: coverUrl(raw?.cover?.uri ?? raw?.ogImage),
+    albumCount: Number(raw?.counts?.albums ?? raw?.counts?.directAlbums ?? 0) || undefined,
+    trackCount: Number(raw?.counts?.tracks ?? 0) || undefined
+  }
+}
+
+export class YandexMusicProvider implements OnlineMusicProvider {
+  readonly source = 'yandex' as const
+  private readonly ctx: ProviderContext
+  private accountCache: { uid: string; name: string; avatar?: string } | null = null
+
+  constructor(ctx: ProviderContext) {
+    this.ctx = ctx
+  }
+
+  private token(): string {
+    return this.ctx.vault.get('yandex')?.token ?? ''
+  }
+
+  private headers(): Record<string, string> {
+    const token = this.token()
+    return token ? { 'User-Agent': UA, Authorization: `OAuth ${token}` } : { 'User-Agent': UA }
+  }
+
+  private async api(path: string, params?: Record<string, string | number>): Promise<any> {
+    const query = params
+      ? Object.entries(params).map(([k, v]) => [k, String(v)] as [string, string])
+      : []
+    const qs = params ? `?${new URLSearchParams(query).toString()}` : ''
+    return fetchJson(`${API}${path}${qs}`, { headers: this.headers() }, 20000)
+  }
+
+  private async resolveAccount(): Promise<{ uid: string; name: string; avatar?: string } | null> {
+    if (!this.token()) return null
+    if (this.accountCache) return this.accountCache
+    try {
+      const res = await this.api('/account/status')
+      const account = res?.result?.account ?? res?.result?.user ?? res?.result
+      const uid = String(account?.uid ?? account?.id ?? account?.login ?? '')
+      if (!uid) return null
+      this.accountCache = {
+        uid,
+        name: String(account?.displayName ?? account?.login ?? account?.fullName ?? 'Yandex Music'),
+        avatar: coverUrl(account?.avatarUrl)
+      }
+      return this.accountCache
+    } catch {
+      return null
+    }
+  }
+
+  async setToken(token: string): Promise<AuthStatus> {
+    const clean = String(token ?? '').trim()
+    if (!clean) {
+      await this.logout()
+      return this.getAuthStatus()
+    }
+    const now = Date.now()
+    this.accountCache = null
+    const profile = { userId: 'yandex', nickname: 'Yandex Music' }
+    this.ctx.vault.set({
+      source: 'yandex',
+      cookie: '',
+      token: clean,
+      profile,
+      loginMethod: 'token',
+      updatedAt: now
+    })
+    const account = await this.resolveAccount()
+    if (account) {
+      profile.userId = account.uid
+      profile.nickname = account.name
+      if (account.avatar) (profile as { avatarUrl?: string }).avatarUrl = account.avatar
+      this.ctx.vault.set({
+        source: 'yandex',
+        cookie: '',
+        token: clean,
+        profile: { ...profile, avatarUrl: account.avatar },
+        loginMethod: 'token',
+        updatedAt: now
+      })
+    }
+    return {
+      source: 'yandex',
+      loggedIn: true,
+      profile: { ...profile, ...(account?.avatar ? { avatarUrl: account.avatar } : {}) },
+      loginMethod: 'token',
+      updatedAt: now
+    }
+  }
+
+  async getAuthStatus(): Promise<AuthStatus> {
+    const cred = this.ctx.vault.get('yandex')
+    const connected = Boolean(cred?.token)
+    const account = connected ? await this.resolveAccount() : null
+    return {
+      source: 'yandex',
+      loggedIn: Boolean(cred && (connected || cred.loginMethod === 'anonymous')),
+      profile: account
+        ? { userId: account.uid, nickname: account.name, avatarUrl: account.avatar }
+        : cred?.profile ?? { userId: 'yandex', nickname: 'Yandex Music' },
+      loginMethod: cred?.loginMethod ?? 'token',
+      updatedAt: cred?.updatedAt
+    }
+  }
+
+  async openWebLoginFallback(): Promise<AuthStatus> {
+    return this.getAuthStatus()
+  }
+
+  async logout(): Promise<void> {
+    this.accountCache = null
+    this.ctx.vault.delete('yandex')
+    this.ctx.emitLibraryChanged('yandex')
+  }
+
+  async getAlbumShelf(): Promise<AlbumShelfResult> {
+    if (!this.token()) return shelfFromTracks('yandex', [])
+    const account = await this.resolveAccount()
+    if (!account) return shelfFromTracks('yandex', [])
+    const likes = await this.api(`/users/${account.uid}/likes/tracks`, { rich: 'true' })
+    const raw = likes?.result?.tracks ?? likes?.result?.library?.tracks ?? []
+    const tracks: Track[] = []
+    for (const item of Array.isArray(raw) ? raw : []) {
+      const t = item?.track ?? item
+      if (t?.id) tracks.push(mapTrack(t))
+    }
+    return shelfFromTracks('yandex', tracks)
+  }
+
+  async getPlaylists(): Promise<Playlist[]> {
+    const account = this.token() ? await this.resolveAccount() : null
+    if (!account) return []
+    const res = await this.api(`/users/${account.uid}/playlists/list`)
+    const list = Array.isArray(res?.result) ? res.result : []
+    return list.map(mapPlaylist).filter((p: Playlist) => Boolean(p.id))
+  }
+
+  async getAlbumDetail(albumId: string): Promise<Album | null> {
+    const res = await this.api(`/albums/${encodeURIComponent(albumId)}/with-tracks`)
+    const raw = res?.result
+    if (!raw?.id) return null
+    const volumes = Array.isArray(raw.volumes) ? raw.volumes.flat() : []
+    const tracks: Track[] = volumes.filter((t: any) => t?.id).map(mapTrack)
+    const album = mapAlbum(raw)
+    return { ...album, trackCount: tracks.length || album.trackCount, tracks }
+  }
+
+  async getPlaylistTracks(playlistId: string): Promise<Track[]> {
+    const [uid, kind] = playlistId.split(':')
+    if (!uid || !kind) return []
+    const res = await this.api(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
+    const rawTracks = res?.result?.playlist?.tracks ?? []
+    const tracks: Track[] = []
+    for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
+      const t = item?.track ?? item
+      if (t?.id) tracks.push(mapTrack(t))
+    }
+    return tracks
+  }
+
+  async search(keyword: string): Promise<SearchResult> {
+    const q = keyword.trim()
+    if (!q) return { source: 'yandex', keyword: '', tracks: [], albums: [], artists: [], playlists: [] }
+    const res = await this.api('/search', { text: q, type: 'all', page: 0, nocorrect: 'false' })
+    const result = res?.result ?? {}
+    const tracks = (result.tracks?.results ?? []).filter((t: any) => t?.id).map(mapTrack)
+    const albums = (result.albums?.results ?? []).filter((a: any) => a?.id).map(mapAlbum)
+    const artists = (result.artists?.results ?? []).filter((a: any) => a?.id).map(mapArtist)
+    const playlists = (result.playlists?.results ?? []).filter((p: any) => p?.kind).map(mapPlaylist)
+    return { source: 'yandex', keyword: q, tracks, albums, artists, playlists }
+  }
+
+  async resolveStreamUrl(track: Track, requestedQuality: AudioQuality): Promise<StreamResolution> {
+    const id = track.id || track.extra?.yandexId
+    if (!id) {
+      return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Не указан ID трека Яндекс Музыки' }
+    }
+    const info = await this.api(`/tracks/${encodeURIComponent(id)}/download-info`)
+    const list: any[] = Array.isArray(info?.result) ? info.result : []
+    if (list.length === 0) {
+      return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Не удалось получить поток Яндекс Музыки (возможно, нужен токен)' }
+    }
+    const score = (item: any): number => {
+      const codec = String(item?.codec ?? '').toLowerCase()
+      const bitrate = Number(item?.bitrateInKbps ?? 0)
+      let q = bitrate
+      if (codec === 'flac' || codec === 'aac' || codec === 'he-aac') q += 1000
+      if (item?.preview) q -= 5000
+      if (requestedQuality === 'lossless' || requestedQuality === 'hires') {
+        if (codec === 'flac') q += 5000
+      } else if (requestedQuality === 'high') {
+        if (bitrate >= 320) q += 2000
+      } else {
+        if (bitrate <= 192) q += 1000
+      }
+      return q
+    }
+    const best = [...list].sort((a, b) => score(b) - score(a))[0]
+    const downloadInfoUrl = String(best?.downloadInfoUrl ?? '')
+    if (!downloadInfoUrl) {
+      return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Яндекс Музыка не вернула ссылку на аудио' }
+    }
+    const xmlRes = await fetch(downloadInfoUrl, { headers: { 'User-Agent': UA } }).catch(() => null)
+    const xml = xmlRes && xmlRes.ok ? await xmlRes.text() : ''
+    const pick = (tag: string) => {
+      const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))
+      return m ? m[1].trim() : ''
+    }
+    const host = pick('host')
+    const path = pick('path')
+    const ts = pick('ts')
+    const s = pick('s')
+    if (!host || !path || !ts || !s) {
+      return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Не удалось разобрать ссылку потока Яндекс Музыки' }
+    }
+    const direct = `https://${host}/get-mp3/${encodeURIComponent(s)}/${encodeURIComponent(ts)}${path}`
+    const proxy = streamProxy.register(direct, { 'User-Agent': UA }, 'audio/mpeg')
+    const codec = String(best?.codec ?? '').toLowerCase()
+    const isPreview = Boolean(best?.preview)
+    return {
+      url: proxy,
+      actualQuality: codec === 'flac' ? 'lossless' : Number(best?.bitrateInKbps ?? 0) >= 256 ? 'high' : 'standard',
+      requestedQuality,
+      format: codec || 'mp3',
+      bitrate: Number(best?.bitrateInKbps ?? 0) * 1000 || undefined,
+      isPreviewOnly: isPreview,
+      notice: isPreview
+        ? 'Яндекс Музыка отдаёт только 30-секундный фрагмент без токена или подписки'
+        : undefined
+    }
+  }
+
+  async getLyrics(track: Track): Promise<LyricResult> {
+    return fetchLrclibLyrics(track)
+  }
+
+  async getArtistDetail(artistName: string, hintId?: string): Promise<ArtistDetail | null> {
+    let artistId = hintId || ''
+    let name = artistName
+    let avatarUrl: string | undefined
+    if (!artistId) {
+      const s = await this.search(artistName)
+      const found = s.artists?.[0]
+      if (!found) return null
+      artistId = found.id
+      name = found.name
+      avatarUrl = found.avatarUrl
+    }
+    if (!artistId) return null
+    const [info, albumsRes, tracksRes] = await Promise.all([
+      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}`, { headers: this.headers() }, 15000),
+      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}/direct-albums`, { headers: this.headers() }, 15000),
+      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}/track-compilations`, { headers: this.headers() }, 15000)
+    ])
+    const artist = info?.result?.artist ?? info?.result
+    if (artist) {
+      name = String(artist.name ?? name)
+      avatarUrl = coverUrl(artist.cover?.uri ?? artist.ogImage) ?? avatarUrl
+    }
+    const albums: Album[] = (albumsRes?.result ?? []).filter((a: any) => a?.id).map(mapAlbum)
+    const rawTracks: any[] = Array.isArray(tracksRes?.result?.compilations)
+      ? tracksRes.result.compilations.flatMap((c: any) => c?.tracks ?? [])
+      : []
+    const hotTracks = rawTracks.filter((t) => t?.id).map(mapTrack)
+    return {
+      id: artistId,
+      source: 'yandex',
+      name,
+      avatarUrl,
+      bio: String(artist?.description ?? ''),
+      hotTracks,
+      albums
+    }
+  }
+
+  async getExploreFeed(refreshSeed = 0): Promise<ExploreFeed> {
+    if (!this.token()) return buildExploreFeed('yandex', [])
+    const account = await this.resolveAccount()
+    if (!account) return buildExploreFeed('yandex', [])
+    const res = await this.api('/landing3/chart', { refresh: String(refreshSeed) })
+    const chartTracks: Track[] = []
+    const result = res?.result
+    const sections = Array.isArray(result?.chart?.chart?.tracks) ? result.chart.chart.tracks : []
+    for (const item of sections) {
+      const t = item?.track ?? item
+      if (t?.id) chartTracks.push(mapTrack(t))
+    }
+    return buildExploreFeed('yandex', chartTracks)
+  }
+}

@@ -1,0 +1,588 @@
+import { t as __t, tTpl as __tTpl } from '../i18n'
+import React, { useEffect, useState } from 'react'
+import {
+  Check,
+  Disc3,
+  FolderPlus,
+  Globe,
+  HardDrive,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Server,
+  Settings2,
+  Trash2,
+  X
+} from 'lucide-react'
+import type { CustomSourceProtocol, MusicSource, OnlineSource } from '../../../shared/types'
+import { useAppStore } from '../store/useAppStore'
+import { SOURCE_META } from './SourceSwitcherBar'
+
+const ORDERED_SOURCES: MusicSource[] = [
+  'yandex',
+  'youtube',
+  'spotify',
+  'soundcloud',
+  'custom',
+  'local'
+]
+
+const ANON_SOURCES: OnlineSource[] = ['youtube', 'soundcloud']
+
+export const AuthModal: React.FC = () => {
+  const showSourceHub = useAppStore((s) => s.showSourceHub)
+  const isFirstRunLogin = useAppStore((s) => s.isFirstRunLogin)
+  const selectedSource = useAppStore((s) => s.sourceHubTab)
+  const activeSource = useAppStore((s) => s.activeSource)
+  const authStatuses = useAppStore((s) => s.authStatuses)
+  const localFolders = useAppStore((s) => s.localFolders)
+
+  const closeSourceHub = useAppStore((s) => s.closeSourceHub)
+  const setSourceHubTab = useAppStore((s) => s.setSourceHubTab)
+  const setActiveSource = useAppStore((s) => s.setActiveSource)
+  const refreshAuthStatuses = useAppStore((s) => s.refreshAuthStatuses)
+  const refreshSource = useAppStore((s) => s.refreshSource)
+  const pickAndAddLocalFolder = useAppStore((s) => s.pickAndAddLocalFolder)
+  const removeLocalFolder = useAppStore((s) => s.removeLocalFolder)
+  const rescanLocalFolders = useAppStore((s) => s.rescanLocalFolders)
+  const showToast = useAppStore((s) => s.showToast)
+
+  const [busy, setBusy] = useState<string | null>(null)
+  const [syncing, setSyncing] = useState(false)
+  const [tokenInput, setTokenInput] = useState('')
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Custom source form
+  const [editingCustom, setEditingCustom] = useState(false)
+  const [customName, setCustomName] = useState('')
+  const [customProtocol, setCustomProtocol] = useState<CustomSourceProtocol>('subsonic')
+  const [customBaseUrl, setCustomBaseUrl] = useState('')
+  const [customUsername, setCustomUsername] = useState('')
+  const [customPassword, setCustomPassword] = useState('')
+  const [customApiKey, setCustomApiKey] = useState('')
+  const [customHeadersJson, setCustomHeadersJson] = useState('')
+  const [customBusy, setCustomBusy] = useState(false)
+
+  useEffect(() => {
+    if (!showSourceHub || selectedSource !== 'custom') return
+    let active = true
+    setFeedback(null)
+    void window.vinylAPI
+      .getCustomSourceConfig()
+      .then((cfg) => {
+        if (!active) return
+        if (!cfg) {
+          setEditingCustom(true)
+          return
+        }
+        setEditingCustom(false)
+        setCustomName(cfg.name || '')
+        setCustomProtocol(cfg.protocol === 'custom-json' ? 'custom-json' : 'subsonic')
+        setCustomBaseUrl(cfg.baseUrl || '')
+        setCustomUsername(cfg.username || '')
+        setCustomPassword(cfg.password || '')
+        setCustomApiKey(cfg.apiKey || '')
+        setCustomHeadersJson(cfg.headersJson || '')
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [showSourceHub, selectedSource])
+
+  if (!showSourceHub) return null
+
+  const meta = SOURCE_META[selectedSource]
+  const isOnline = selectedSource !== 'local'
+  const onlineSource = isOnline ? (selectedSource as OnlineSource) : null
+  const onlineAuth = onlineSource ? authStatuses[onlineSource] : null
+  const isCustom = selectedSource === 'custom'
+  const isAnon = onlineSource ? ANON_SOURCES.includes(onlineSource) : false
+  const isLoggedIn = Boolean(onlineAuth?.loggedIn)
+
+  const selectSource = (src: MusicSource) => {
+    setSourceHubTab(src)
+    setEditingCustom(false)
+    setFeedback(null)
+    setTokenInput('')
+    const connected = src === 'local' || Boolean(authStatuses[src as OnlineSource]?.loggedIn)
+    if (connected && src !== activeSource) {
+      void setActiveSource(src)
+    }
+  }
+
+  const activateAndRefresh = async (src: MusicSource) => {
+    try {
+      if (src !== activeSource) await setActiveSource(src)
+      else await refreshSource(src)
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleSaveCustom = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const baseUrl = customBaseUrl.trim()
+    if (!baseUrl) {
+      setFeedback({ ok: false, text: __t("Please fill in the server Base URL first (for example https://music.example.com)") })
+      return
+    }
+    setCustomBusy(true)
+    setFeedback(null)
+    try {
+      const res = await window.vinylAPI.saveCustomSourceConfig({
+        name: customName.trim() || __t("Custom source"),
+        protocol: customProtocol,
+        baseUrl,
+        username: customUsername.trim() || undefined,
+        password: customPassword || undefined,
+        apiKey: customApiKey.trim() || undefined,
+        headersJson: customHeadersJson.trim() || undefined
+      })
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.message || __t("Connection verification failed") })
+        return
+      }
+      setEditingCustom(false)
+      await refreshAuthStatuses()
+      await activateAndRefresh('custom')
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : __t("Connection test failed, please check address and credentials")
+      })
+    } finally {
+      setCustomBusy(false)
+    }
+  }
+
+  const handleConnectYandexToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const token = tokenInput.trim()
+    if (!token) {
+      setFeedback({ ok: false, text: __t("Insert Yandex Music token") })
+      return
+    }
+    setBusy('yandex')
+    setFeedback(null)
+    try {
+      await window.vinylAPI.setAuthToken('yandex', token)
+      setTokenInput('')
+      await refreshAuthStatuses()
+      await activateAndRefresh('yandex')
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : __t("Could not save token") })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleSpotifyLogin = async () => {
+    setBusy('spotify')
+    setFeedback(null)
+    try {
+      await window.vinylAPI.openWebLoginFallback('spotify')
+      await refreshAuthStatuses()
+      await activateAndRefresh('spotify')
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : __t("Spotify login failed") })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleSyncData = async () => {
+    setSyncing(true)
+    try {
+      await refreshAuthStatuses()
+      if (selectedSource !== activeSource) {
+        await setActiveSource(selectedSource)
+      } else if (selectedSource === 'local') {
+        await rescanLocalFolders()
+      } else {
+        await refreshSource(selectedSource)
+      }
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    if (!onlineSource) return
+    await window.vinylAPI.logout(onlineSource)
+    await refreshAuthStatuses()
+    await refreshSource(onlineSource)
+    showToast(__tTpl("Exited {0}", [SOURCE_META[onlineSource].label]))
+  }
+
+  const handlePickFolder = async () => {
+    setBusy('local')
+    try {
+      await pickAndAddLocalFolder()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const showCustomForm = isCustom && (!isLoggedIn || editingCustom)
+
+  return (
+    <div className="modal-backdrop source-hub-backdrop" onClick={closeSourceHub}>
+      <div
+        className="source-hub-modal"
+        style={{ '--hub-glow': meta.glowColor, '--hub-ring': meta.ringColor } as React.CSSProperties}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <aside className="source-hub-sidebar">
+          {isFirstRunLogin ? (
+            <div className="source-hub-welcome-brand">
+              <div className="source-hub-welcome-sub">{__t("Choose a music source")}</div>
+            </div>
+          ) : (
+            <div className="source-hub-sidebar-eyebrow">{__t("Audio sources")}</div>
+          )}
+
+          {ORDERED_SOURCES.map((src) => {
+            const itemMeta = SOURCE_META[src]
+            const selected = selectedSource === src
+            const auth = src === 'local' ? null : authStatuses[src as OnlineSource]
+            const connected = src === 'local' ? localFolders.length > 0 : Boolean(auth?.loggedIn)
+            const subtitle =
+              src === 'local'
+                ? localFolders.length > 0
+                  ? __tTpl("{0} folders", [localFolders.length])
+                  : __t("Folders not added")
+                : auth?.loggedIn
+                  ? auth.profile?.nickname || __t("Connected")
+                  : src === 'custom'
+                    ? __t("Not configured")
+                    : src === 'yandex'
+                      ? __t("Token required")
+                      : __t("Connecting…")
+            return (
+              <button
+                key={src}
+                className={`source-hub-nav-item ${selected ? 'selected' : ''}`}
+                onClick={() => selectSource(src)}
+              >
+                {selected && (
+                  <span className="source-hub-nav-accent" style={{ background: itemMeta.badgeBg }} aria-hidden="true" />
+                )}
+                <span className="source-hub-nav-icon" style={{ background: itemMeta.badgeBg, color: itemMeta.badgeColor }}>
+                  {itemMeta.badgeText}
+                </span>
+                <div className="source-hub-nav-text">
+                  <div className="source-hub-nav-title">{itemMeta.label}</div>
+                  <div className={`source-hub-nav-sub ${connected ? 'connected' : ''}`}>
+                    <span className={`source-hub-green-dot ${connected ? 'on' : ''}`} />
+                    <span>{subtitle}</span>
+                  </div>
+                </div>
+              </button>
+            )
+          })}
+
+          <div className="source-hub-sidebar-footer">
+            {isFirstRunLogin ? (
+              <button type="button" className="source-hub-skip-btn" onClick={closeSourceHub}>
+                {__t("Skip it for now and enter the main interface.")}
+              </button>
+            ) : (
+              <span>VINYL</span>
+            )}
+          </div>
+        </aside>
+
+        <div className="source-hub-panel">
+          <div
+            className="source-hub-panel-glow"
+            style={{ background: `radial-gradient(ellipse 76% 68% at 92% 6%, ${meta.glowColor} 0%, transparent 70%)` }}
+            aria-hidden="true"
+          />
+          <div className="source-hub-header">
+            <div className="source-hub-header-title">
+              <span className="source-hub-header-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
+                {meta.badgeText}
+              </span>
+              <div>
+                <div className="source-hub-header-code">{meta.englishCode}</div>
+                <h3>
+                  {selectedSource === 'local'
+                    ? __t('Local library')
+                    : selectedSource === 'custom'
+                      ? __t('Custom source')
+                      : meta.label}
+                </h3>
+              </div>
+            </div>
+            <button className="source-hub-close-btn" onClick={closeSourceHub} aria-label={__t("Close")}>
+              <X size={15} />
+            </button>
+          </div>
+
+          {selectedSource === 'local' ? (
+            <div className="source-hub-content">
+              <div className="source-hub-vinyl-stage">
+                <div className="source-hub-vinyl-grooves" aria-hidden="true" />
+                <div className="source-hub-profile-avatar-wrap">
+                  <div className="source-hub-profile-avatar source-hub-profile-avatar-fallback">
+                    <HardDrive size={34} strokeWidth={1.5} />
+                  </div>
+                  <span className="source-hub-profile-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
+                    {meta.badgeText}
+                  </span>
+                </div>
+              </div>
+              <div className="source-hub-info">
+                <span className="source-hub-status-chip connected">
+                  <i className="source-hub-led" />
+                  {__t("Local lossless music")}
+                </span>
+                <div className="source-hub-nickname">{__t("Local library")}</div>
+                <div className="source-hub-submeta">
+                  {__t("Folders")}: {localFolders.length} · FLAC / WAV / MP3 / M4A
+                </div>
+                {localFolders.length > 0 && (
+                  <div className="source-hub-folder-list">
+                    {localFolders.map((f) => (
+                      <div key={f.path} className="source-hub-folder-row">
+                        <span className="source-hub-folder-path" title={f.path}>
+                          {f.path}
+                        </span>
+                        <button
+                          className="source-hub-folder-del"
+                          onClick={() => void removeLocalFolder(f.path)}
+                          title={__t("Remove folder")}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="source-hub-actions">
+                  <button className="source-hub-btn primary" onClick={() => void handlePickFolder()} disabled={busy === 'local'}>
+                    {busy === 'local' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <FolderPlus size={14} />}
+                    <span>{__t("Add folder")}</span>
+                  </button>
+                  <button className="source-hub-btn" disabled={syncing} onClick={() => void handleSyncData()}>
+                    <RefreshCw size={14} className={syncing ? 'dock-mini-cover spinning' : ''} />
+                    <span>{syncing ? __t("Scanning...") : __t("Refresh")}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : showCustomForm ? (
+            <form className="custom-source-form" onSubmit={(e) => void handleSaveCustom(e)}>
+              <div className="custom-source-proto-row" role="tablist">
+                <button
+                  type="button"
+                  className={`custom-source-proto-btn ${customProtocol === 'subsonic' ? 'active' : ''}`}
+                  onClick={() => setCustomProtocol('subsonic')}
+                >
+                  <Server size={13} />
+                  <span>Subsonic / Navidrome</span>
+                </button>
+                <button
+                  type="button"
+                  className={`custom-source-proto-btn ${customProtocol === 'custom-json' ? 'active' : ''}`}
+                  onClick={() => setCustomProtocol('custom-json')}
+                >
+                  <Globe size={13} />
+                  <span>JSON API</span>
+                </button>
+              </div>
+              <div className="custom-source-grid">
+                <label className="custom-source-field">
+                  <span>{__t("Source name")}</span>
+                  <input
+                    className="custom-source-input"
+                    value={customName}
+                    onChange={(e) => setCustomName(e.target.value)}
+                    placeholder={__t("For example, home Navidrome")}
+                  />
+                </label>
+                <label className="custom-source-field">
+                  <span>{__t("Server address (Base URL)")}</span>
+                  <input
+                    className="custom-source-input"
+                    value={customBaseUrl}
+                    onChange={(e) => setCustomBaseUrl(e.target.value)}
+                    placeholder={customProtocol === 'subsonic' ? 'https://music.example.com' : 'https://api.example.com/music'}
+                    required
+                  />
+                </label>
+                {customProtocol === 'subsonic' ? (
+                  <>
+                    <label className="custom-source-field">
+                      <span>{__t("Username")}</span>
+                      <input
+                        className="custom-source-input"
+                        value={customUsername}
+                        onChange={(e) => setCustomUsername(e.target.value)}
+                        placeholder={__t("Subsonic / Navidrome username")}
+                        autoComplete="username"
+                      />
+                    </label>
+                    <label className="custom-source-field">
+                      <span>{__t("Password")}</span>
+                      <input
+                        className="custom-source-input"
+                        type="password"
+                        value={customPassword}
+                        onChange={(e) => setCustomPassword(e.target.value)}
+                        autoComplete="current-password"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="custom-source-field">
+                      <span>{__t("API key / Bearer token (optional)")}</span>
+                      <input
+                        className="custom-source-input"
+                        type="password"
+                        value={customApiKey}
+                        onChange={(e) => setCustomApiKey(e.target.value)}
+                        placeholder={__t("Sent as Authorization: Bearer")}
+                      />
+                    </label>
+                    <label className="custom-source-field">
+                      <span>{__t("Extra JSON headers (optional)")}</span>
+                      <input
+                        className="custom-source-input"
+                        value={customHeadersJson}
+                        onChange={(e) => setCustomHeadersJson(e.target.value)}
+                        placeholder='{"X-Client":"Vinyl"}'
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+              <div className="custom-source-api-hint">
+                {customProtocol === 'subsonic'
+                  ? __t("Supports Navidrome, Jellyfin-Subsonic, Airsonic, Gonic and other OpenSubsonic servers.")
+                  : __t("JSON API must support /albums, /playlists, /search?q=, /stream/:id and optionally /lyrics/:id.")}
+              </div>
+              {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
+              <div className="source-hub-actions">
+                <button type="submit" className="source-hub-btn primary" disabled={customBusy}>
+                  {customBusy ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Server size={14} />}
+                  <span>{customBusy ? __t("Checking…") : __t("Check and connect")}</span>
+                </button>
+                {editingCustom && (
+                  <button type="button" className="source-hub-btn" onClick={() => setEditingCustom(false)}>
+                    <span>{__t("Cancel")}</span>
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : isLoggedIn && onlineAuth?.profile ? (
+            <div className="source-hub-content">
+              <div className="source-hub-vinyl-stage">
+                <div className="source-hub-vinyl-grooves spinning-slow" aria-hidden="true" />
+                <div className="source-hub-profile-avatar-wrap">
+                  {onlineAuth.profile.avatarUrl ? (
+                    <img src={onlineAuth.profile.avatarUrl} alt={onlineAuth.profile.nickname} className="source-hub-profile-avatar" />
+                  ) : (
+                    <div className="source-hub-profile-avatar source-hub-profile-avatar-fallback">
+                      {isCustom ? <Server size={34} /> : <Disc3 size={36} />}
+                    </div>
+                  )}
+                  <span className="source-hub-profile-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
+                    {meta.badgeText}
+                  </span>
+                </div>
+              </div>
+              <div className="source-hub-info">
+                <span className="source-hub-status-chip connected">
+                  <i className="source-hub-led" />
+                  {isAnon ? __t("Available without login") : __t("Connected")}
+                </span>
+                <div className="source-hub-nickname">{onlineAuth.profile.nickname}</div>
+                <div className="source-hub-submeta">
+                  {meta.label}
+                  {onlineAuth.profile.userId && !isAnon ? ` · ${onlineAuth.profile.userId}` : ''}
+                </div>
+                <div className="source-hub-actions">
+                  <button className="source-hub-btn primary" disabled={syncing} onClick={() => void handleSyncData()}>
+                    <RefreshCw size={14} className={syncing ? 'dock-mini-cover spinning' : ''} />
+                    <span>{syncing ? __t("Refreshing…") : __t("Refresh")}</span>
+                  </button>
+                  {isCustom && (
+                    <button className="source-hub-btn" onClick={() => setEditingCustom(true)}>
+                      <Settings2 size={14} />
+                      <span>{__t("Edit")}</span>
+                    </button>
+                  )}
+                  {!isAnon && (
+                    <button className="source-hub-btn danger" onClick={() => void handleLogout()}>
+                      <LogOut size={14} />
+                      <span>{isCustom ? __t("Disconnect") : __t("Log out")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="source-hub-content">
+              <div className="source-hub-info">
+                {onlineSource === 'yandex' && (
+                  <form onSubmit={(e) => void handleConnectYandexToken(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div className="source-hub-submeta">
+                      {__t("Paste your Yandex Music OAuth token. The token is stored only on this computer.")}
+                    </div>
+                    <textarea
+                      className="custom-source-input"
+                      value={tokenInput}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      placeholder={__t("Paste Yandex Music OAuth token")}
+                      rows={3}
+                      style={{ resize: 'vertical', minHeight: 72 }}
+                    />
+                    {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
+                    <div className="source-hub-actions">
+                      <button type="submit" className="source-hub-btn primary" disabled={busy === 'yandex'}>
+                        {busy === 'yandex' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Check size={14} />}
+                        <span>{__t("Connect")}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {onlineSource === 'spotify' && (
+                  <>
+                    <div className="source-hub-submeta">
+                      {__t("Sign in to Spotify in a separate window — liked songs and playlists sync automatically.")}
+                    </div>
+                    {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
+                    <div className="source-hub-actions">
+                      <button className="source-hub-btn primary" disabled={busy === 'spotify'} onClick={() => void handleSpotifyLogin()}>
+                        {busy === 'spotify' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Globe size={14} />}
+                        <span>{__t("Open Spotify login")}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+                {onlineSource && ANON_SOURCES.includes(onlineSource) && (
+                  <>
+                    <div className="source-hub-submeta">
+                      {onlineSource === 'youtube'
+                        ? __t("YouTube works without login. yt-dlp is required for audio streaming.")
+                        : __t("SoundCloud works without login: search and play public tracks.")}
+                    </div>
+                    <div className="source-hub-actions">
+                      <button className="source-hub-btn primary" onClick={() => void handleSyncData()}>
+                        <RefreshCw size={14} />
+                        <span>{__t("Check connection")}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

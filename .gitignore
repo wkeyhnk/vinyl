@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+app/node_modules/
+
+# Build output
+dist/
+app/dist/
+app/dist-build/
+app/out/
+app/release/
+*.tsbuildinfo
+
+# Runtime / local user data (never commit music, lyrics, translations or clips)
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.lrc
+*.words.json
+*.mp4
+.translations/
+.clips/
+*.sqlite
+*.sqlite-*
+*.vault.json
+
+# Local & editor files
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
