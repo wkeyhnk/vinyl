@@ -129,6 +129,21 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     return fetchJson(`${API}${path}${qs}`, { headers: this.headers() }, 20000)
   }
 
+  private async apiRetry(
+    path: string,
+    params?: Record<string, string | number>,
+    attempts = 3
+  ): Promise<any> {
+    for (let i = 0; i < attempts; i++) {
+      const res = await this.api(path, params)
+      if (res) return res
+      if (i < attempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 350 * (i + 1)))
+      }
+    }
+    return null
+  }
+
   private async resolveAccount(): Promise<{ uid: string; name: string; avatar?: string } | null> {
     if (!this.token()) return null
     if (this.accountCache) return this.accountCache
@@ -292,10 +307,11 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     if (!this.token()) return shelfFromTracks('yandex', [])
     const account = await this.resolveAccount()
     if (!account) return shelfFromTracks('yandex', [])
-    const likes = await this.api(`/users/${account.uid}/likes/tracks`, { rich: 'true' })
+
+    const tracks: Track[] = []
+    const likes = await this.apiRetry(`/users/${account.uid}/likes/tracks`, { rich: 'true' })
     const raw = likes?.result?.tracks ?? likes?.result?.library?.tracks ?? []
     const list = Array.isArray(raw) ? raw : []
-    const tracks: Track[] = []
     const missingIds: string[] = []
     for (const item of list) {
       const t = item?.track ?? item
@@ -310,7 +326,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       const details = new Map<string, Track>()
       for (let i = 0; i < missingIds.length; i += 100) {
         const chunk = missingIds.slice(i, i + 100)
-        const res = await this.api('/tracks', { 'track-ids': chunk.join(',') })
+        const res = await this.apiRetry('/tracks', { 'track-ids': chunk.join(',') })
         const fetched = Array.isArray(res?.result) ? res.result : []
         for (const t of fetched) {
           if (!t?.id && !t?.realId) continue
@@ -323,6 +339,41 @@ export class YandexMusicProvider implements OnlineMusicProvider {
         const found = details.get(id)
         if (found) tracks.push(found)
       }
+    }
+
+    if (tracks.length > 0) return shelfFromTracks('yandex', tracks)
+
+    // Fallback: if likes could not be loaded, build the shelf from the chart.
+    try {
+      const feed = await this.getExploreFeed()
+      const fallbackTracks = feed?.guessYouLike?.length ? feed.guessYouLike : feed?.daily30 ?? []
+      if (fallbackTracks.length > 0) return shelfFromTracks('yandex', fallbackTracks)
+    } catch {
+      // ignore and try playlists below
+    }
+
+    // Last fallback: tracks from the user's first playlists.
+    try {
+      const playlists = await this.getPlaylists()
+      for (const playlist of playlists.slice(0, 3)) {
+        const [uid, kind] = playlist.id.split(':')
+        if (!uid || !kind) continue
+        const res = await this.apiRetry(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
+        const result = res?.result
+        const playlistData = result?.playlist ?? result
+        const rawTracks = playlistData?.tracks ?? []
+        for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
+          const t = item?.track ?? item
+          if (t?.id) tracks.push(mapTrack(t))
+        }
+        if (tracks.length > 0) return shelfFromTracks('yandex', tracks)
+      }
+    } catch {
+      // ignore
+    }
+
+    if (tracks.length === 0) {
+      throw new Error('Yandex Music albums are temporarily unavailable')
     }
     return shelfFromTracks('yandex', tracks)
   }

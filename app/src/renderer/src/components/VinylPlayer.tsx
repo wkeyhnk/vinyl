@@ -803,6 +803,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             showTranslation={settings.showLyricTranslation}
             dockExpanded={false}
             plainLine
+            showNextLine
           />
         </div>
       )}

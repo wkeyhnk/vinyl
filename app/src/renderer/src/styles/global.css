@@ -14490,3 +14490,103 @@ button {
   padding: 0;
 }
 
+/* Next-line lyric preview under the active stage line */
+.stage-lyrics-next {
+  margin-top: 8px;
+  max-width: min(72vw, 760px);
+  font-size: clamp(12px, 1.75vh, 18px);
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+  color: rgba(255, 255, 255, 0.32);
+  filter: blur(0.55px);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-wrap: balance;
+  animation: stageNextLyricIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 0.06s;
+  will-change: opacity, transform, filter;
+}
+
+@keyframes stageNextLyricIn {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.985);
+    filter: blur(2.4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0.55px);
+  }
+}
+
+@media (max-height: 760px) {
+  .stage-lyrics-next {
+    margin-top: 5px;
+    font-size: clamp(11px, 1.6vh, 15px);
+  }
+}
+
+/* Smooth vertical reel transition between stage lyric lines */
+.stage-lyrics-reel {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  width: 100%;
+}
+
+.stage-lyrics-layer {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  text-align: center;
+  will-change: transform, opacity, filter;
+}
+
+.stage-lyrics-layer.is-leaving {
+  animation: stageLyricsLeave 0.56s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  pointer-events: none;
+}
+
+.stage-lyrics-layer.is-entering {
+  animation: stageLyricsEnter 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes stageLyricsLeave {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.97);
+    filter: blur(2.4px);
+  }
+}
+
+@keyframes stageLyricsEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(34px) scale(0.985);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0px);
+  }
+}
+
+.stage-lyrics-layer .stage-lyrics-next {
+  animation-duration: 0.38s;
+  animation-delay: 0.12s;
+}
+

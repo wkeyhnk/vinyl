@@ -113,6 +113,7 @@ function writeCachedExploreFeed(source: MusicSource, feed: ExploreFeed): void {
 }
 
 const exploreWarmedThisSession = new Set<MusicSource>()
+const sourceTransientRetries = new Map<MusicSource, number>()
 
 const createEmptySpace = (source: MusicSource): SourceSpaceState => ({
   shelfTab: 'albums',
@@ -1167,6 +1168,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.vinylAPI.getAlbumShelf(source),
         window.vinylAPI.getPlaylists(source)
       ])
+      sourceTransientRetries.delete(source)
       set((s) => ({
         spaces: {
           ...s.spaces,
@@ -1191,10 +1193,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         spaces: {
           ...s.spaces,
-          [source]: { ...s.spaces[source], loading: false, loaded: true }
+          [source]: {
+            ...s.spaces[source],
+            loading: false,
+            loaded: Boolean(s.spaces[source]?.loaded || s.spaces[source]?.shelf)
+          }
         }
       }))
       get().showToast(__tTpl("Failed to load audio source: {0}", [err instanceof Error ? err.message : __t("Network error")]))
+      const retries = sourceTransientRetries.get(source) ?? 0
+      if (source !== 'local' && retries < 2) {
+        sourceTransientRetries.set(source, retries + 1)
+        setTimeout(() => {
+          const st = get()
+          if (st.activeSource === source && !st.spaces[source]?.loading) {
+            void get().refreshSource(source)
+          }
+        }, 1400 * (retries + 1))
+      }
     }
   },
 

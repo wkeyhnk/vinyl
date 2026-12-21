@@ -1,5 +1,5 @@
 import { t as __t } from '../i18n'
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   findActiveLyricIndex,
   getLineVocalEndTime,
@@ -287,6 +287,7 @@ interface StageLyricsRibbonProps {
   onClick?: () => void
   solidHighlight?: boolean
   plainLine?: boolean
+  showNextLine?: boolean
 }
 
 /** Compact synchronized karaoke ribbon displayed beneath the turntable sleeve & vinyl disc (pure white + auto-lifts on dock hover) */
@@ -299,7 +300,8 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
   dockExpanded = false,
   onClick,
   solidHighlight = true,
-  plainLine = false
+  plainLine = false,
+  showNextLine = false
 }) => {
   const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, lines.length > 0)
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
@@ -309,6 +311,45 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     () => (activeLine && !plainLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
     [activeLine, plainLine]
   )
+
+  const nextLine = useMemo(() => {
+    if (!showNextLine || activeIdx < 0) return null
+    for (let i = activeIdx + 1; i < lines.length; i++) {
+      if (lines[i]?.text?.trim()) return lines[i]
+    }
+    return null
+  }, [lines, activeIdx, showNextLine])
+
+  // Smooth centered vertical reel transition for the player stage lyric.
+  const [outIdx, setOutIdx] = useState<number | null>(null)
+  const [transitionSeq, setTransitionSeq] = useState(0)
+  const prevActiveRef = useRef(activeIdx)
+  const outTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useLayoutEffect(() => {
+    if (!showNextLine) {
+      prevActiveRef.current = activeIdx
+      setOutIdx(null)
+      return
+    }
+    if (activeIdx !== prevActiveRef.current) {
+      const prev = prevActiveRef.current
+      prevActiveRef.current = activeIdx
+      setOutIdx(prev >= 0 ? prev : null)
+      setTransitionSeq((v) => v + 1)
+      if (outTimerRef.current) clearTimeout(outTimerRef.current)
+      outTimerRef.current = setTimeout(() => {
+        outTimerRef.current = null
+        setOutIdx(null)
+      }, 620)
+    }
+  }, [activeIdx, showNextLine])
+
+  useEffect(() => {
+    return () => {
+      if (outTimerRef.current) clearTimeout(outTimerRef.current)
+    }
+  }, [])
 
   if (!activeLine) return null
   // Explicit caption cue end: hide the line during an instrumental/skit gap instead of
@@ -329,27 +370,70 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
   const litTextColor = '#ffffff'
   const dimTextColor = 'rgba(255, 255, 255, 0.42)'
 
-  const content = (
-    <div key={`${activeLine.time}-${activeIdx}`} className="stage-lyrics-line-wrap">
-      <div className="stage-lyrics-main apple-lyric-main karaoke-lit">
-        {activeIdx >= 0
-          ? plainLine
-            ? activeLine.text
-            : renderKaraokeLine(
-                activeLine,
+  const getPreviewAfter = (idx: number): LyricLine | null => {
+    for (let i = idx + 1; i < lines.length; i++) {
+      if (lines[i]?.text?.trim()) return lines[i]
+    }
+    return null
+  }
+
+  const renderLayer = (
+    line: LyricLine,
+    idx: number,
+    outgoing: boolean,
+    key: string
+  ): React.ReactNode => {
+    const preview = showNextLine ? getPreviewAfter(idx) : null
+    const layerEndTime =
+      idx >= 0 ? getLineVocalEndTime(lines, idx, duration) : line.time + 4.5
+    return (
+      <div
+        key={key}
+        className={`stage-lyrics-layer ${
+          outgoing ? 'is-leaving' : outIdx !== null ? 'is-entering' : ''
+        }`}
+        aria-hidden={outgoing || undefined}
+      >
+        <div className="stage-lyrics-main apple-lyric-main karaoke-lit">
+          {!outgoing && !plainLine && idx >= 0
+            ? renderKaraokeLine(
+                line,
                 smoothTime,
-                lineEndTime,
+                layerEndTime || lineEndTime,
                 litTextColor,
                 dimTextColor,
                 tokens,
                 solidHighlight
               )
-          : <span style={{ color: dimTextColor }}>{activeLine.text}</span>}
+            : line.text}
+        </div>
+        {showTranslation && line.translation && (
+          <div className="stage-lyrics-trans">({line.translation})</div>
+        )}
+        {showNextLine && preview && (
+          <div
+            key={`next-${preview.time}-${idx}`}
+            className="stage-lyrics-next"
+            aria-hidden="true"
+          >
+            {preview.text}
+          </div>
+        )}
       </div>
-      {showTranslation && activeLine.translation && (
-        <div className="stage-lyrics-trans">({activeLine.translation})</div>
-      )}
+    )
+  }
+
+  const activeLayer = renderLayer(activeLine, activeIdx, false, `cur-${transitionSeq}`)
+  const outLine = showNextLine && outIdx !== null && outIdx !== activeIdx ? lines[outIdx] : null
+  const content = showNextLine ? (
+    <div className="stage-lyrics-reel">
+      {outLine && outIdx !== null
+        ? renderLayer(outLine, outIdx, true, `out-${transitionSeq}`)
+        : null}
+      {activeLayer}
     </div>
+  ) : (
+    activeLayer
   )
 
   if (!onClick) {
