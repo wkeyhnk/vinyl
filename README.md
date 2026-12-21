@@ -12,13 +12,17 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-10202e?style=flat-square&logo=typescript&logoColor=3178c6)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/license-MIT-c9a35b?style=flat-square)](LICENSE)
 
-[Download](https://github.com/wkeyhnk/vinyl/releases/latest) · [Features](#features) · [Screenshots and demos](#screenshots-and-demos) · [Sources](#online-sources) · [Shortcuts](#keyboard-shortcuts)
+[Download](https://github.com/wkeyhnk/vinyl/releases/latest) · [Playback](#playback) · [Features](#features) · [Screenshots](#screenshots) · [Sources](#online-sources) · [Shortcuts](#keyboard-shortcuts)
 
 </div>
 
-![Vinyl record shelf with the album ye in focus](screenshots/vinyl-shelf-ye.jpg)
+![Vinyl turntable playing a track with a spinning record, tonearm and synced lyrics](screenshots/vinyl-player.jpg)
 
 > This repository contains the application code only. Music, lyrics, translations and video clips are not included and are never committed.
+
+## Playback
+
+![Vinyl track playback demo](demos/track-playback.gif)
 
 ## Features
 
@@ -31,40 +35,43 @@
 - **Sound** — 10-band equalizer, vinyl crackle, needle-drop sound effects, DSP effects and an audio output picker.
 - **Two languages** — Russian (default) and English, switchable in Settings across the UI, menus, tray and dialogs.
 
-## Screenshots and demos
+## Screenshots
+
+### Highlights
 
 <table>
   <tr>
+    <td width="50%">
+      <img src="screenshots/vinyl-shelf-ye.jpg" alt="3D record shelf with album covers" />
+      <br />
+      <sub><b>Record shelf</b> — browse your collection as a 3D Cover Flow and flip into album details.</sub>
+    </td>
     <td width="50%">
       <img src="screenshots/vinyl-color-wheel.jpg" alt="Color wheel palette radio" />
       <br />
       <sub><b>Color wheel</b> — roam the library by album cover color, from deep sea blues to warm amber.</sub>
     </td>
+  </tr>
+</table>
+
+![Album wall with a floating now-playing card and live lyrics](screenshots/vinyl-wall-clip.jpg)
+
+### More
+
+<table>
+  <tr>
     <td width="50%">
       <img src="screenshots/vinyl-explore.jpg" alt="Explore recommendations" />
       <br />
       <sub><b>Explore</b> — personal picks, daily recommendations and listening statistics.</sub>
     </td>
-  </tr>
-  <tr>
     <td width="50%">
-      <img src="screenshots/vinyl-wall-clip.jpg" alt="Album wall with a floating clip card" />
+      <img src="demos/random-roulette.gif" alt="Random pick roulette demo" />
       <br />
-      <sub><b>Album wall</b> — a living wall of covers with a floating now-playing card and live lyrics.</sub>
-    </td>
-    <td width="50%">
-      <img src="screenshots/vinyl-local-library.jpg" alt="Audio sources and local library" />
-      <br />
-      <sub><b>Sources and local library</b> — local folders, Yandex Music, YouTube, Spotify, SoundCloud and custom sources.</sub>
+      <sub><b>Random pick roulette</b> — spin through the library and let Vinyl pick the next record.</sub>
     </td>
   </tr>
 </table>
-
-### Demos
-
-**Random pick roulette** — spin through the library and let Vinyl pick the next record.
-
-![Random pick roulette demo](demos/random-roulette.gif)
 
 **Auto-highlighted clip lyrics** — full-screen music clips with word-by-word karaoke subtitles.
 
