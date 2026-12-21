@@ -337,7 +337,7 @@ export const App: React.FC = () => {
           const nextRu = state.settings.clipLyricsLanguage !== 'ru'
           void state.updateSettings({ clipLyricsLanguage: nextRu ? 'ru' : 'original' })
           state.showToast(
-            nextRu ? __t("Clip subtitles: Russian (R)") : __t("Clip subtitles: original (R)")
+            nextRu ? __t("Clip subtitles: translated (R)") : __t("Clip subtitles: original (R)")
           )
         }
         return

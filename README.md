@@ -28,12 +28,12 @@
 
 - **Local library** — FLAC, WAV, MP3, M4A and OGG with sidecar `.lrc` lyrics, folder scanning and album artwork.
 - **Online sources** — Yandex Music, YouTube, Spotify, SoundCloud and a custom source (Subsonic/Navidrome or a JSON API).
-- **Karaoke lyrics** — word-level highlighting across the player, cinema mode, clock screensaver, Dynamic Island, desktop lyrics and full-screen clips, plus Russian line translations.
+- **Karaoke lyrics** — word-level highlighting across the player, cinema mode, clock screensaver, Dynamic Island, desktop lyrics and full-screen clips, plus live translations.
 - **Full-screen clips** — local music videos from `.clips/` with original clip audio, smooth crossfade and per-word subtitles.
 - **Vinyl playback** — a 3D turntable with a spinning record, animated tonearm and a liquid-glass dock that adapts to the album palette.
 - **Liquid glass visuals** — 3D record shelf, album wall, Cover Flow, color wheel, clock screensaver, mini widget and Dynamic Island.
 - **Sound** — 10-band equalizer, vinyl crackle, needle-drop sound effects, DSP effects and an audio output picker.
-- **Two languages** — Russian (default) and English, switchable in Settings across the UI, menus, tray and dialogs.
+- **Multilingual interface** — switch the interface language in Settings; menus, tray and dialogs follow the selected language.
 
 ## Screenshots
 
@@ -85,6 +85,8 @@ Prebuilt packages are attached to the [latest release](https://github.com/wkeyhn
 | --- | --- | --- |
 | AppImage | `Vinyl-1.0.0-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
 | Debian package | `Vinyl-1.0.0-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
+| Windows installer | `Vinyl-1.0.0-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
+| Windows portable | `Vinyl-1.0.0-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
 
 **AppImage**
 
@@ -103,6 +105,12 @@ sudo apt install ./Vinyl-1.0.0-linux-amd64.deb
 
 Then start **Vinyl** from your application launcher or run `/opt/Vinyl/vinyl-player` in a terminal.
 
+**Windows 10/11**
+
+Run `Vinyl-1.0.0-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.0.0-win-x64-portable.exe` without installation.
+
+The builds are currently unsigned, so Windows SmartScreen may show a warning — choose **More info → Run anyway**.
+
 ### Build from source
 
 Requires Node.js 22 and npm.
@@ -110,10 +118,11 @@ Requires Node.js 22 and npm.
 ```bash
 cd app
 npm ci
-npm run package:linux
+npm run package:linux   # AppImage + deb
+npm run package:win     # NSIS installer + portable exe
 ```
 
-The build produces `app/dist/Vinyl-<version>-linux-x86_64.AppImage` and `app/dist/Vinyl-<version>-linux-amd64.deb`.
+The Linux build produces `app/dist/Vinyl-<version>-linux-x86_64.AppImage` and `app/dist/Vinyl-<version>-linux-amd64.deb`; the Windows build produces `app/dist/Vinyl-<version>-win-x64-setup.exe` and `app/dist/Vinyl-<version>-win-x64-portable.exe`.
 
 For development:
 
@@ -125,7 +134,7 @@ npm run dev
 
 ## Online sources
 
-- **YouTube** — requires `yt-dlp` on `PATH` (install it from your distribution's package manager or from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp)). Override the binary path with `VINYL_YTDLP_PATH`.
+- **YouTube** — requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows; install it from your distribution's package manager or from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp)). Override the binary path with `VINYL_YTDLP_PATH`.
 - **Yandex Music** — paste a Yandex Music OAuth token in the Sources window; without a token, only 30-second previews are available.
 - **Spotify** — sign in through the official Spotify page in a separate window; Vinyl plays the official preview stream and looks for the full track in your other connected sources.
 - **SoundCloud** — works without sign-in; progressive streams play directly and HLS streams are transcoded with `ffmpeg` (must be installed on your system).
@@ -139,7 +148,7 @@ Optional files that live next to your music and are never committed to git:
 
 - `<track>.lrc` — synchronized lyrics;
 - `<track>.words.json` — word-level timings for karaoke;
-- `.translations/ru/lines.json` — offline dictionary for Russian line translations;
+- `.translations/<lang>/lines.json` — offline dictionary for lyric translations;
 - `.clips/clips_meta.json`, `.clips/<index>.mp4`, `.clips/lyrics/<index>.json` — full-screen clips and their subtitles.
 
 ## Keyboard shortcuts
@@ -149,7 +158,7 @@ Optional files that live next to your music and are never committed to git:
 | `Space` | Play / pause |
 | `V` | Toggle the full-screen clip / vinyl screen |
 | `T` | Show / hide large clip subtitles |
-| `R` | Switch clip subtitle language: original ↔ Russian |
+| `R` | Switch clip subtitle language: original ↔ translation |
 | `Esc` | Close a window or overlay |
 | `Left` / `Right` (`Ctrl+Left` / `Ctrl+Right`) | Seek backward / forward |
 | `F11` | Toggle full-screen |

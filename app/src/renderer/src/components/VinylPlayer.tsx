@@ -1707,7 +1707,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                   clipLyricsLanguage: settings.clipLyricsLanguage === 'ru' ? 'original' : 'ru'
                 })
               }}
-              title={__t("Toggle clip subtitle language: original / Russian (R)")}
+              title={__t("Toggle clip subtitle language: original / translated (R)")}
               style={{
                 background:
                   settings.clipLyricsLanguage === 'ru' ? 'rgba(255,255,255,0.26)' : undefined

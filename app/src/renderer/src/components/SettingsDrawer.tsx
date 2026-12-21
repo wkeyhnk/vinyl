@@ -506,7 +506,7 @@ export const SettingsDrawer: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
-              <span>{__t("Auto-translate foreign lyrics to Russian")}</span>
+              <span>{__t("Auto-translate foreign lyrics")}</span>
               <input
                 type="checkbox"
                 checked={settings.showLyricTranslation}
@@ -538,7 +538,7 @@ export const SettingsDrawer: React.FC = () => {
               />
             </label>
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
-              <span>{__t("Russian subtitle translation in clips (R)")}</span>
+              <span>{__t("Subtitle translation in clips (R)")}</span>
               <input
                 type="checkbox"
                 checked={settings.clipLyricsLanguage === 'ru'}
@@ -1224,7 +1224,7 @@ export const SettingsDrawer: React.FC = () => {
               </div>
             </div>
             <span className="settings-version-pill">
-              v{appInfo?.version ?? '1.4.4'}
+              v{appInfo?.version ?? '1.0.0'}
             </span>
           </div>
         </section>

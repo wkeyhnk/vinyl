@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "package:linux": "electron-vite build && electron-builder --linux --publish never -c.electronDist=node_modules/electron/dist",
-    "package:linux:dir": "electron-vite build && electron-builder --linux --dir --publish never -c.electronDist=node_modules/electron/dist"
+    "package:linux:dir": "electron-vite build && electron-builder --linux --dir --publish never -c.electronDist=node_modules/electron/dist",
+    "package:win": "electron-vite build && electron-builder --win --publish never"
   },
   "dependencies": {
     "lucide-react": "^1.85.0",

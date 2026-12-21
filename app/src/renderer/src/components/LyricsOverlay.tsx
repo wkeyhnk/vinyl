@@ -622,7 +622,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                 e.stopPropagation()
                 onToggleTranslation()
               }}
-              title={showTranslation ? __t("Hide Chinese lyrics translation") : __t("Show Chinese lyrics translation")}
+              title={showTranslation ? __t("Hide translation") : __t("Show translation")}
               style={{ color: primaryColor }}
             >
               {__t("translate")}</button>

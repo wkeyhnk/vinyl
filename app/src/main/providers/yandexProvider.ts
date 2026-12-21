@@ -208,10 +208,35 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     if (!account) return shelfFromTracks('yandex', [])
     const likes = await this.api(`/users/${account.uid}/likes/tracks`, { rich: 'true' })
     const raw = likes?.result?.tracks ?? likes?.result?.library?.tracks ?? []
+    const list = Array.isArray(raw) ? raw : []
     const tracks: Track[] = []
-    for (const item of Array.isArray(raw) ? raw : []) {
+    const missingIds: string[] = []
+    for (const item of list) {
       const t = item?.track ?? item
-      if (t?.id) tracks.push(mapTrack(t))
+      if (t?.title) {
+        tracks.push(mapTrack(t))
+        continue
+      }
+      const id = t?.id ?? t?.realId
+      if (id) missingIds.push(String(id))
+    }
+    if (missingIds.length > 0) {
+      const details = new Map<string, Track>()
+      for (let i = 0; i < missingIds.length; i += 100) {
+        const chunk = missingIds.slice(i, i + 100)
+        const res = await this.api('/tracks', { 'track-ids': chunk.join(',') })
+        const fetched = Array.isArray(res?.result) ? res.result : []
+        for (const t of fetched) {
+          if (!t?.id && !t?.realId) continue
+          const mapped = mapTrack(t)
+          if (t.id) details.set(String(t.id), mapped)
+          if (t.realId) details.set(String(t.realId), mapped)
+        }
+      }
+      for (const id of missingIds) {
+        const found = details.get(id)
+        if (found) tracks.push(found)
+      }
     }
     return shelfFromTracks('yandex', tracks)
   }
@@ -238,7 +263,9 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     const [uid, kind] = playlistId.split(':')
     if (!uid || !kind) return []
     const res = await this.api(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
-    const rawTracks = res?.result?.playlist?.tracks ?? []
+    const result = res?.result
+    const playlist = result?.playlist ?? result
+    const rawTracks = playlist?.tracks ?? []
     const tracks: Track[] = []
     for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
       const t = item?.track ?? item
@@ -369,7 +396,12 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     const res = await this.api('/landing3/chart', { refresh: String(refreshSeed) })
     const chartTracks: Track[] = []
     const result = res?.result
-    const sections = Array.isArray(result?.chart?.chart?.tracks) ? result.chart.chart.tracks : []
+    const chart = result?.chart
+    const sections = Array.isArray(chart?.tracks)
+      ? chart.tracks
+      : Array.isArray(chart?.chart?.tracks)
+        ? chart.chart.tracks
+        : []
     for (const item of sections) {
       const t = item?.track ?? item
       if (t?.id) chartTracks.push(mapTrack(t))

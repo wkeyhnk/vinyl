@@ -34,3 +34,22 @@ linux:
       arch:
         - x64
   artifactName: "${productName}-${version}-linux-${arch}.${ext}"
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: "${productName}-${version}-win-${arch}-setup.${ext}"
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Vinyl
+portable:
+  artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
