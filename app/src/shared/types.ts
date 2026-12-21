@@ -463,6 +463,8 @@ export interface AppSettings {
   collageCursorHideSec?: number
   /** Lyric font weight (300..700, default 600) for Player stage lyrics */
   lyricFontWeight?: number
+  /** Global lyric sync offset in seconds (positive shifts lyrics earlier) */
+  lyricSyncOffsetSec?: number
   /** Whether Daily Vinyl Unbox shrink-wrap modal auto-opens once per day (default true) */
   dailyUnboxEnabled?: boolean
   /** Whether the user has completed first-run audio source login/onboarding */
@@ -550,6 +552,7 @@ export interface DesktopLyricsSnapshot {
   streamOffsetSec: number
   palette: PaletteTheme
   settings: DesktopLyricsSettings
+  lyricSyncOffsetSec?: number
 }
 
 export interface ScanProgressEvent {
@@ -631,6 +634,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   collageCursorAutoHide: true,
   collageCursorHideSec: 3,
   lyricFontWeight: 600,
+  lyricSyncOffsetSec: 0,
   dailyUnboxEnabled: true,
   hasCompletedOnboarding: false
 }

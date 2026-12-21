@@ -709,18 +709,9 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
                   {isActive ? (
                     <>
                       <div className="cinema-active-main apple-lyric-main karaoke-lit">
-                        {activeIdx >= 0 ? (
-                          renderKaraokeLine(
-                            line,
-                            smoothTime,
-                            lineEndTime,
-                            '#ffffff',
-                            'rgba(255, 255, 255, 0.36)',
-                            fallbackTokens
-                          )
-                        ) : (
-                          <span style={{ color: 'rgba(255, 255, 255, 0.55)' }}>{line.text}</span>
-                        )}
+                        <span style={{ color: activeIdx >= 0 ? '#ffffff' : 'rgba(255, 255, 255, 0.55)' }}>
+                          {line.text}
+                        </span>
                       </div>
                       {showTranslation && line.translation && (
                         <div className="cinema-active-trans">{line.translation}</div>

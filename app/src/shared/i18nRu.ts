@@ -986,4 +986,8 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Restart and install": "Перезапустить и установить",
  "Could not update Vinyl. Check your internet connection and try again.": "Не удалось обновить Vinyl. Проверьте подключение к интернету и попробуйте снова.",
  "Retry": "Повторить",
+ "Lyric sync offset": "Смещение текста",
+ "s": "с",
+ "If lyrics lag behind, nudge forward; if they run ahead, nudge back.": "Если текст опаздывает — сдвиньте в плюс, если спешит — в минус.",
+ "Reset": "Сбросить",
 }

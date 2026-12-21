@@ -20,6 +20,7 @@ import {
 import type { CustomSourceProtocol, DeviceLoginSession, MusicSource, OnlineSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SOURCE_META } from './SourceSwitcherBar'
+import { SourceLogo } from './SourceLogo'
 
 const ORDERED_SOURCES: MusicSource[] = [
   'yandex',
@@ -316,9 +317,7 @@ export const AuthModal: React.FC = () => {
                 {selected && (
                   <span className="source-hub-nav-accent" style={{ background: itemMeta.badgeBg }} aria-hidden="true" />
                 )}
-                <span className="source-hub-nav-icon" style={{ background: itemMeta.badgeBg, color: itemMeta.badgeColor }}>
-                  {itemMeta.badgeText}
-                </span>
+                <SourceLogo source={src} className="source-hub-nav-icon" />
                 <div className="source-hub-nav-text">
                   <div className="source-hub-nav-title">{itemMeta.label}</div>
                   <div className={`source-hub-nav-sub ${connected ? 'connected' : ''}`}>
@@ -349,9 +348,7 @@ export const AuthModal: React.FC = () => {
           />
           <div className="source-hub-header">
             <div className="source-hub-header-title">
-              <span className="source-hub-header-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
-                {meta.badgeText}
-              </span>
+              <SourceLogo source={selectedSource} className="source-hub-header-badge" />
               <div>
                 <div className="source-hub-header-code">{meta.englishCode}</div>
                 <h3>
@@ -376,9 +373,7 @@ export const AuthModal: React.FC = () => {
                   <div className="source-hub-profile-avatar source-hub-profile-avatar-fallback">
                     <HardDrive size={34} strokeWidth={1.5} />
                   </div>
-                  <span className="source-hub-profile-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
-                    {meta.badgeText}
-                  </span>
+                  <SourceLogo source={selectedSource} className="source-hub-profile-badge" />
                 </div>
               </div>
               <div className="source-hub-info">
@@ -537,9 +532,7 @@ export const AuthModal: React.FC = () => {
                       {isCustom ? <Server size={34} /> : <Disc3 size={36} />}
                     </div>
                   )}
-                  <span className="source-hub-profile-badge" style={{ background: meta.badgeBg, color: meta.badgeColor }}>
-                    {meta.badgeText}
-                  </span>
+                  <SourceLogo source={selectedSource} className="source-hub-profile-badge" />
                 </div>
               </div>
               <div className="source-hub-info">

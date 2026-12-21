@@ -1,8 +1,9 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React from 'react'
-import { ChevronRight, Disc3, HardDrive } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import type { MusicSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { SourceLogo } from './SourceLogo'
 
 export const SOURCE_META: Record<
   MusicSource,
@@ -110,16 +111,11 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
             <img src={profile.avatarUrl} alt={profile.nickname} className="source-hub-avatar" />
           ) : (
             <div className="source-hub-avatar source-hub-avatar-fallback">
-              {activeSource === 'local' ? <HardDrive size={15} /> : <Disc3 size={16} />}
+              <SourceLogo source={activeSource} />
             </div>
           )}
         </div>
-        <span
-          className="source-hub-badge"
-          style={{ background: meta.badgeBg, color: meta.badgeColor }}
-        >
-          {meta.badgeText}
-        </span>
+        <SourceLogo source={activeSource} className="source-hub-badge" />
       </div>
 
       <div className="source-hub-pill-meta">

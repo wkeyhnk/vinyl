@@ -502,8 +502,9 @@ export function getExactLyricClock(fallbackTime: number): {
     if (clipPlaybackController) {
       const clipTime = clipPlaybackController.getTime()
       if (Number.isFinite(clipTime)) {
+        const clipSync = state.settings.lyricSyncOffsetSec || 0
         return {
-          time: Math.max(0, clipTime),
+          time: Math.max(0, clipTime + clipSync),
           paused: clipPlaybackController.isPaused(),
           buffering: clipPlaybackController.isBuffering(),
           live: true
@@ -511,13 +512,14 @@ export function getExactLyricClock(fallbackTime: number): {
       }
     }
     return {
-      time: Math.max(0, fallbackTime),
+      time: Math.max(0, fallbackTime + (state.settings.lyricSyncOffsetSec || 0)),
       paused: !state.isPlaying,
       buffering: false,
       live: false
     }
   }
-  const totalOffset = (state.streamOffsetSec || 0) + (state.lyricOffsetSec || 0)
+  const syncOffset = state.settings.lyricSyncOffsetSec || 0
+  const totalOffset = syncOffset + (state.streamOffsetSec || 0) + (state.lyricOffsetSec || 0)
   if (!audioEngine || restoredAudioPending) {
     return {
       time: Math.max(0, fallbackTime + totalOffset),
@@ -574,6 +576,7 @@ function syncDesktopLyricsSnapshot(state: AppState, force = false): void {
     lines: state.lyrics,
     lyricOffsetSec: state.lyricOffsetSec,
     streamOffsetSec: state.streamOffsetSec,
+    lyricSyncOffsetSec: state.settings.lyricSyncOffsetSec || 0,
     palette: state.playerPalette,
     settings: state.settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS
   })
@@ -2525,7 +2528,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const clock = getExactLyricClock(state.currentTime)
     const rawAudioTime = Math.max(
       0,
-      clock.time - (state.streamOffsetSec || 0) - (state.lyricOffsetSec || 0)
+      clock.time -
+        (state.settings.lyricSyncOffsetSec || 0) -
+        (state.streamOffsetSec || 0) -
+        (state.lyricOffsetSec || 0)
     )
     // If no album playback has meaningfully begun, start the music video from its
     // very first frame/sound (intros and skits included) instead of skipping ahead.

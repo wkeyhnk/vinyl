@@ -453,18 +453,7 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
                   }}
                 >
                   <div className="collage-lyric-text">
-                    {isActive ? (
-                      renderKaraokeLine(
-                        line,
-                        smoothTime,
-                        lineEndTime,
-                        '#ffffff',
-                        'rgba(255,255,255,0.42)',
-                        tokens
-                      )
-                    ) : (
-                      <span>{line.text}</span>
-                    )}
+                    <span style={isActive ? { color: '#ffffff' } : undefined}>{line.text}</span>
                   </div>
 
                   {line.translation && (

@@ -485,18 +485,9 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
         <div className="clock-depth-footer">
           <div className="clock-depth-lyric">
             <div className="clock-depth-lyric-main apple-lyric-main karaoke-lit">
-              {activeIdx >= 0 ? (
-                renderKaraokeLine(
-                  activeLine,
-                  smoothTime,
-                  lineEndTime,
-                  '#ffffff',
-                  'rgba(255, 255, 255, 0.38)',
-                  fallbackTokens
-                )
-              ) : (
-                <span style={{ color: 'rgba(255,255,255,0.52)' }}>{activeLine.text}</span>
-              )}
+              <span style={{ color: activeIdx >= 0 ? '#ffffff' : 'rgba(255,255,255,0.52)' }}>
+                {activeLine.text}
+              </span>
             </div>
             {showTranslation && activeLine.translation && (
               <div className="clock-depth-lyric-trans">{activeLine.translation}</div>

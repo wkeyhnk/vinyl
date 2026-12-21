@@ -85,7 +85,7 @@ export const DesktopLyricsWidget: React.FC = () => {
       const s = snapRef.current
       const elapsed = s.isPlaying ? Math.max(0, (Date.now() - s.syncedAt) / 1000) : 0
       const baseTime = Math.min(s.duration > 0 ? s.duration : 99999, s.currentTime + elapsed)
-      const totalOffset = (s.streamOffsetSec || 0) + (s.lyricOffsetSec || 0)
+      const totalOffset = (s.lyricSyncOffsetSec || 0) + (s.streamOffsetSec || 0) + (s.lyricOffsetSec || 0)
       setClockSec(Math.max(0, baseTime + totalOffset))
       raf = requestAnimationFrame(tick)
     }

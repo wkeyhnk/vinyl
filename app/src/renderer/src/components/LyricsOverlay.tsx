@@ -68,8 +68,8 @@ export function renderKaraokeLine(
   fallbackTokens?: KaraokeToken[],
   solidHighlight = true
 ): React.ReactNode {
-  // +0.12s perceptual lead so words reach the vocal onset with audio + display latency
-  const visualTime = smoothTime + 0.12
+  // +0.05s perceptual lead for clip karaoke subtitles; user sync offset handles device latency
+  const visualTime = smoothTime + 0.05
 
   if (line.words && line.words.length > 0) {
     return line.words.map((w, wIdx) => {
@@ -286,6 +286,7 @@ interface StageLyricsRibbonProps {
   dockExpanded?: boolean
   onClick?: () => void
   solidHighlight?: boolean
+  plainLine?: boolean
 }
 
 /** Compact synchronized karaoke ribbon displayed beneath the turntable sleeve & vinyl disc (pure white + auto-lifts on dock hover) */
@@ -297,15 +298,16 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
   showTranslation,
   dockExpanded = false,
   onClick,
-  solidHighlight = true
+  solidHighlight = true,
+  plainLine = false
 }) => {
   const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, lines.length > 0)
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
   const activeLine = activeIdx >= 0 ? lines[activeIdx] : lines[0]
 
   const tokens = useMemo(
-    () => (activeLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
-    [activeLine]
+    () => (activeLine && !plainLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
+    [activeLine, plainLine]
   )
 
   if (!activeLine) return null
@@ -331,15 +333,17 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     <div key={`${activeLine.time}-${activeIdx}`} className="stage-lyrics-line-wrap">
       <div className="stage-lyrics-main apple-lyric-main karaoke-lit">
         {activeIdx >= 0
-          ? renderKaraokeLine(
-              activeLine,
-              smoothTime,
-              lineEndTime,
-              litTextColor,
-              dimTextColor,
-              tokens,
-              solidHighlight
-            )
+          ? plainLine
+            ? activeLine.text
+            : renderKaraokeLine(
+                activeLine,
+                smoothTime,
+                lineEndTime,
+                litTextColor,
+                dimTextColor,
+                tokens,
+                solidHighlight
+              )
           : <span style={{ color: dimTextColor }}>{activeLine.text}</span>}
       </div>
       {showTranslation && activeLine.translation && (
@@ -723,11 +727,9 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                 <div className="apple-lyric-row-head">
                   <div
                     className={`apple-lyric-main ${isActive ? 'karaoke-lit' : ''}`}
-                    style={{ color: isActive ? dimTextColor : primaryColor }}
+                    style={{ color: isActive ? litTextColor : primaryColor }}
                   >
-                    {isActive
-                      ? renderKaraokeLine(line, smoothTime, lineEndTime, litTextColor, dimTextColor)
-                      : line.text}
+                    {line.text}
                   </div>
 
                   {isBrowsing && hoveredIdx === idx && (

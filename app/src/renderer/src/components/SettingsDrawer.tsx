@@ -545,6 +545,37 @@ export const SettingsDrawer: React.FC = () => {
                 onChange={(e) => void updateSettings({ clipLyricsLanguage: e.target.checked ? 'ru' : 'original' })}
               />
             </label>
+            <div style={{ paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.09)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+                <span>{__t("Lyric sync offset")}</span>
+                <span style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.82 }}>
+                  {(settings.lyricSyncOffsetSec || 0) > 0 ? '+' : ''}
+                  {(settings.lyricSyncOffsetSec || 0).toFixed(2)} {__t("s")}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-2}
+                max={2}
+                step={0.05}
+                value={settings.lyricSyncOffsetSec || 0}
+                onChange={(e) => void updateSettings({ lyricSyncOffsetSec: Number(e.target.value) })}
+                className="btn-mat-range"
+                aria-label={__t("Lyric sync offset")}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 11, opacity: 0.65, lineHeight: 1.35 }}>
+                  {__t("If lyrics lag behind, nudge forward; if they run ahead, nudge back.")}
+                </span>
+                <button
+                  type="button"
+                  className="btn-mat-tier-chip"
+                  onClick={() => void updateSettings({ lyricSyncOffsetSec: 0 })}
+                >
+                  {__t("Reset")}
+                </button>
+              </div>
+            </div>
           </div>
         </section>
 
