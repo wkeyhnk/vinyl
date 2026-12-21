@@ -156,13 +156,13 @@ export const AddToPlaylistModal: React.FC = () => {
             <CoverArt src={pl.coverUrl} alt={pl.title} thumb />
           ) : (
             <div className="playlist-picker-row-fallback">
-              {pl.isLikedPlaylist ? <Heart size={15} /> : <ListMusic size={15} />}
+              {pl.isLikedPlaylist || pl.isFavoritesPlaylist ? <Heart size={15} /> : <ListMusic size={15} />}
             </div>
           )}
         </div>
         <div className="playlist-picker-row-info">
           <div className="playlist-picker-row-title">
-            {pl.title}
+            {pl.isFavoritesPlaylist ? __t("Favorites") : pl.title}
             {pl.isVinylPlaylist && <span className="playlist-picker-vinyl-tag">Vinyl</span>}
           </div>
           <div className="playlist-picker-row-sub">

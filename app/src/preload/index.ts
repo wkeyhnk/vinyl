@@ -14,6 +14,7 @@ import type {
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   ExploreFeed,
+  HiddenLibraryItem,
   LibraryMenuAction,
   LibrarySource,
   LocalClipInfo,
@@ -21,6 +22,7 @@ import type {
   LyricLine,
   LyricResult,
   MusicSource,
+  NetworkProxyMode,
   OnlineSource,
   PlayerSnapshot,
   Playlist,
@@ -136,6 +138,16 @@ const vinylAPI = {
   // Library & playback
   getProfileSlots: (): Promise<{ used: number; max: number; profileSources: OnlineSource[] }> =>
     ipcRenderer.invoke('library:getProfileSlots'),
+  getHiddenItems: (): Promise<HiddenLibraryItem[]> =>
+    ipcRenderer.invoke('library:getHiddenItems'),
+  getProxyStatus: (): Promise<{ mode: NetworkProxyMode; resolved: string; manualError?: string }> =>
+    ipcRenderer.invoke('network:proxyStatus'),
+  hideAlbum: (album: Album): Promise<{ ok: boolean; key: string }> =>
+    ipcRenderer.invoke('library:hideAlbum', album),
+  hidePlaylist: (playlist: Playlist): Promise<{ ok: boolean; key: string }> =>
+    ipcRenderer.invoke('library:hidePlaylist', playlist),
+  restoreHiddenItem: (key: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('library:restoreHiddenItem', key),
   getAlbumShelf: (source: LibrarySource): Promise<AlbumShelfResult> =>
     ipcRenderer.invoke('library:getAlbumShelf', source),
   getPlaylists: (source: LibrarySource): Promise<Playlist[]> =>
@@ -154,6 +166,12 @@ const vinylAPI = {
     hintId?: string
   ): Promise<ArtistDetail | null> =>
     ipcRenderer.invoke('library:getArtistDetail', source, artistName, hintId),
+  getArtistDetailUnified: (
+    source: MusicSource,
+    artistName: string,
+    hintId?: string
+  ): Promise<ArtistDetail | null> =>
+    ipcRenderer.invoke('library:getArtistDetailUnified', source, artistName, hintId),
   search: (source: LibrarySource, keyword: string): Promise<SearchResult> =>
     ipcRenderer.invoke('library:search', source, keyword),
   resolveStream: (

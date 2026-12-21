@@ -478,25 +478,78 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     let uid = hintId || ''
     let name = artistName
     let avatarUrl: string | undefined
-    if (!uid) {
-      const res = await this.api('/search/users', { q: artistName, limit: 3 })
-      const user = Array.isArray(res?.collection) ? res.collection[0] : null
-      if (!user?.id) return null
-      uid = String(user.id)
-      name = String(user.username ?? artistName)
-      avatarUrl = String(user.avatar_url ?? '') || undefined
+    const searchUser = async (): Promise<boolean> => {
+      try {
+        const res = await this.api('/search/users', { q: artistName, limit: 5 })
+        const users = Array.isArray(res?.collection) ? res.collection : []
+        const exact = users.find(
+          (u: any) => String(u?.username ?? '').toLowerCase() === artistName.trim().toLowerCase()
+        )
+        const user = exact ?? users[0]
+        if (!user?.id) return false
+        uid = String(user.id)
+        name = String(user.username ?? artistName)
+        avatarUrl = String(user.avatar_url ?? '') || undefined
+        return true
+      } catch {
+        return false
+      }
     }
-    const [user, tracksRes] = await Promise.all([
-      this.api(`/users/${encodeURIComponent(uid)}`),
-      this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 20 })
-    ])
+    if (!uid && !(await searchUser())) return null
+
+    let user: any = null
+    let tracksRes: any = null
+    try {
+      const [u, t] = await Promise.all([
+        this.api(`/users/${encodeURIComponent(uid)}`),
+        this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 20 })
+      ])
+      user = u
+      tracksRes = t
+    } catch {
+      // Stale hint id or a non-numeric permalink: retry by the visible artist name.
+      if (hintId) {
+        uid = ''
+        if (await searchUser()) {
+          try {
+            const [u, t] = await Promise.all([
+              this.api(`/users/${encodeURIComponent(uid)}`),
+              this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 20 })
+            ])
+            user = u
+            tracksRes = t
+          } catch {
+            // fall through to track search below
+          }
+        }
+      }
+    }
+
     if (user?.username) name = String(user.username)
     if (user?.avatar_url) avatarUrl = String(user.avatar_url)
-    const hotTracks: Track[] = (Array.isArray(tracksRes?.collection) ? tracksRes.collection : [])
+    let hotTracks: Track[] = (Array.isArray(tracksRes?.collection) ? tracksRes.collection : [])
       .filter((t: any) => t?.id)
       .map(mapTrack)
+
+    // If the SoundCloud user could not be loaded at all, fall back to matching tracks.
+    if (hotTracks.length === 0) {
+      try {
+        const sr = await this.search(artistName)
+        const q = artistName.trim().toLowerCase()
+        hotTracks = sr.tracks
+          .filter((t) => {
+            const artist = t.artist.toLowerCase()
+            return artist.includes(q) || q.includes(artist)
+          })
+          .slice(0, 24)
+      } catch {
+        // keep empty
+      }
+    }
+    if (!user && hotTracks.length === 0) return null
+
     return {
-      id: uid,
+      id: uid || artistName,
       source: 'soundcloud',
       name,
       avatarUrl,

@@ -212,6 +212,7 @@ export const OnboardingFlow: React.FC = () => {
   const pickAndAddLocalFolder = useAppStore((s) => s.pickAndAddLocalFolder)
   const refreshAuthStatuses = useAppStore((s) => s.refreshAuthStatuses)
   const refreshLocalFolders = useAppStore((s) => s.refreshLocalFolders)
+  const setSourceEnabled = useAppStore((s) => s.setSourceEnabled)
   const isMaximized = useAppStore((s) => s.isMaximized)
 
   const initialStep = Math.max(
@@ -228,14 +229,26 @@ export const OnboardingFlow: React.FC = () => {
   const volumeTimerRef = useRef<number | null>(null)
   const volumeCardRef = useRef<HTMLDivElement | null>(null)
 
+  const disabledSources = useMemo(
+    () => new Set<MusicSource>(settings.disabledSources ?? []),
+    [settings.disabledSources]
+  )
   const connectedSources = useMemo<MusicSource[]>(() => {
     return [
-      ...PROFILE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)),
-      ...(authStatuses.custom?.loggedIn ? (['custom'] as MusicSource[]) : []),
-      ...(localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+      ...PROFILE_SOURCES.filter(
+        (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSources.has(src)
+      ),
+      ...(authStatuses.custom?.loggedIn && !disabledSources.has('custom')
+        ? (['custom'] as MusicSource[])
+        : []),
+      ...(localFolders.length > 0 && !disabledSources.has('local')
+        ? (['local'] as MusicSource[])
+        : [])
     ]
-  }, [authStatuses, localFolders])
-  const profileCount = PROFILE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)).length
+  }, [authStatuses, localFolders, disabledSources])
+  const profileCount = PROFILE_SOURCES.filter(
+    (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSources.has(src)
+  ).length
 
   const changeStep = (next: OnboardingStep) => {
     setStep(next)
@@ -762,21 +775,36 @@ export const OnboardingFlow: React.FC = () => {
             <div className="onboarding-source-grid">
               {PROFILE_SOURCES.map((src) => {
                 const auth = authStatuses[src]
-                const isConnected = Boolean(auth?.loggedIn)
-                const limitReached = !isConnected && profileCount >= 5
+                const isDisabled = disabledSources.has(src)
+                const isConnected = Boolean(auth?.loggedIn) && !isDisabled
+                const limitReached = !isConnected && !isDisabled && profileCount >= 5
                 return (
                   <div
                     key={src}
-                    className={`onboarding-source-card ${isConnected ? 'is-connected' : ''}`}
+                    className={`onboarding-source-card ${isConnected ? 'is-connected' : ''} ${isDisabled ? 'is-source-off' : ''}`}
                   >
                     <div className="onboarding-source-logo">
                       <SourceLogo source={src} />
                     </div>
                     <div className="onboarding-source-copy">
                       <strong>{SOURCE_LABELS[src]}</strong>
-                      <span>{isConnected ? auth?.profile?.nickname || __t("Connected") : __t(SOURCE_HINTS[src])}</span>
+                      <span>
+                        {isDisabled
+                          ? __t("Source disabled")
+                          : isConnected
+                            ? auth?.profile?.nickname || __t("Connected")
+                            : __t(SOURCE_HINTS[src])}
+                      </span>
                     </div>
-                    {isConnected ? (
+                    {isDisabled ? (
+                      <button
+                        type="button"
+                        className="onboarding-source-connect"
+                        onClick={() => void setSourceEnabled(src, true)}
+                      >
+                        {__t("Enable")}
+                      </button>
+                    ) : isConnected ? (
                       <span className="onboarding-source-check">
                         <Check size={14} />
                       </span>

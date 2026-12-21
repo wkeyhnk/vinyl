@@ -517,6 +517,10 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
     const seekTo = useAppStore((s) => s.seekTo)
     const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
     const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+    const favoriteKeys = useAppStore((s) => s.favoriteKeys)
+    const isCurrentFavorite = Boolean(
+      currentTrack && favoriteKeys.has(`${currentTrack.source}::${currentTrack.id}`)
+    )
     const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
 
     const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, wallVisible)
@@ -695,12 +699,12 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
                   <ListPlus size={14} />
                 </button>
                 <button
-                  className={`collage-micro-box-btn ${currentTrack.liked ? 'liked' : ''}`}
+                  className={`collage-micro-box-btn ${isCurrentFavorite ? 'liked' : ''}`}
                   onClick={() => void toggleLikeTrack(currentTrack)}
-                  title={currentTrack.liked ? __t("Unlike") : __t("Like")}
-                  aria-label={currentTrack.liked ? __t("Unlike") : __t("Like")}
+                  title={isCurrentFavorite ? __t("Remove from Favorites") : __t("Add to Favorites")}
+                  aria-label={isCurrentFavorite ? __t("Remove from Favorites") : __t("Add to Favorites")}
                 >
-                  <Heart size={13} fill={currentTrack.liked ? 'currentColor' : 'none'} />
+                  <Heart size={13} fill={isCurrentFavorite ? 'currentColor' : 'none'} />
                 </button>
               </>
             ) : (

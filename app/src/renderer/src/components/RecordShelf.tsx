@@ -20,7 +20,8 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Search
+  Search,
+  Trash2
 } from 'lucide-react'
 import {
   DEFAULT_PALETTE,
@@ -139,6 +140,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const railRef = useRef<HTMLDivElement | null>(null)
+  const hideAlbumFromLibrary = useAppStore((s) => s.hideAlbumFromLibrary)
   const thumbRef = useRef<HTMLDivElement | null>(null)
   const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const shadeRefs = useRef<Map<number, HTMLDivElement>>(new Map())
@@ -1008,6 +1010,21 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
                 [activeItem.subtitle, activeItem.meta].filter(Boolean).join(' · ')
               )}
             </p>
+            {activeItem.album && (
+              <button
+                type="button"
+                className="cf-remove-release-btn"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (activeItem.album) void hideAlbumFromLibrary(activeItem.album)
+                }}
+                title={__t("Remove album from library")}
+                aria-label={__t("Remove album from library")}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1258,6 +1275,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const refreshSource = useAppStore((s) => s.refreshSource)
   const setAuthModalSource = useAppStore((s) => s.setAuthModalSource)
   const createVinylPlaylist = useAppStore((s) => s.createVinylPlaylist)
+  const hideAlbumFromLibrary = useAppStore((s) => s.hideAlbumFromLibrary)
   const playTrackList = useAppStore((s) => s.playTrackList)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const showToast = useAppStore((s) => s.showToast)
@@ -1366,12 +1384,21 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     [space.shelf?.singles]
   )
 
+  const singleReturnItemId = shelfReturnOrigin?.itemId ? `single-${shelfReturnOrigin.itemId}` : undefined
+  const singleReturnIndex = useMemo(() => {
+    if (!shelfReturnOrigin?.itemId) return 0
+    const idx = (space.shelf?.singles ?? []).findIndex((a) => a.id === shelfReturnOrigin.itemId)
+    return idx >= 0 ? idx : 0
+  }, [shelfReturnOrigin?.itemId, space.shelf?.singles])
+
   const playlistFlowItems: CoverFlowItem[] = useMemo(
     () =>
       space.playlists.map((p) => ({
         id: p.id,
-        title: p.title,
-        subtitle: p.isVinylPlaylist ? __t("Vinyl playlist") : p.creator || __t("Featured playlist"),
+        title: p.isFavoritesPlaylist ? __t("Favorites") : p.title,
+        subtitle: p.isVinylPlaylist
+          ? __t("Vinyl playlist")
+          : p.creator || __t("Featured playlist"),
         meta: p.trackCount > 0 ? __tTpl("{0} tracks", [p.trackCount]) : undefined,
         coverUrl: p.coverUrl,
         playlist: p
@@ -1819,9 +1846,9 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   isActive={isVisible && space.shelfTab === 'singles'}
                   sourceKey={`${activeSource}:singles`}
                   items={singleFlowItems}
-                  initialIndex={0}
-                  focusId={undefined}
-                  focusNonce={0}
+                  initialIndex={singleReturnIndex}
+                  focusId={singleReturnItemId}
+                  focusNonce={shelfFocusNonce}
                   currentTrack={currentTrack}
                   currentMotionCoverUrl={currentMotionCoverUrl}
                   isPlaying={isPlaying}

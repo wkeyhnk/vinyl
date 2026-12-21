@@ -22,6 +22,7 @@ import {
   type CreatePlaylistResult,
   type DesktopLyricsSettings,
   type ExploreFeed,
+  type HiddenLibraryItem,
   type LastPlaybackSession,
   type LibrarySource,
   type LocalClipInfo,
@@ -58,6 +59,7 @@ import {
   type AudioReactiveLevels
 } from '../audio/audioEngine'
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
+import { reorderQueueList } from '../../../shared/queue'
 
 export type ActiveView =
   | 'shelf'
@@ -143,7 +145,21 @@ export interface OpenDetailOrigin {
   palette?: PaletteTheme
 }
 
-interface AppState {
+export const FAVORITES_PLAYLIST_ID = 'vinyl-favorites'
+export type PlaybackStatus =
+  | 'idle'
+  | 'resolving'
+  | 'buffering'
+  | 'playing'
+  | 'stalled'
+  | 'retrying'
+  | 'error'
+
+export function favoriteTrackKey(track: Pick<Track, 'source' | 'id'>): string {
+  return `${track.source}::${track.id}`
+}
+
+export interface AppState {
   // Navigation & Space Isolation
   activeSource: LibrarySource
   activeView: ActiveView
@@ -163,14 +179,20 @@ interface AppState {
   selectedPlaylistLoading: boolean
   selectedArtist: ArtistDetail | null
   selectedArtistLoading: boolean
+  selectedArtistError: string | null
+  selectedArtistHintId: string | null
   artistPalette: PaletteTheme
   detailPalette: PaletteTheme
   detailTransitionOrigin: TransitionRect | null
   playerTransitionOrigin: TransitionRect | null
   shelfReturnOrigin: ShelfReturnOrigin | null
+  /** Shelf tab from which the current album/playlist detail was opened. */
+  detailOriginTab: ShelfTab | null
   shelfFocusTargetId: string | null
   shelfFocusNonce: number
   shelfReturnFirstNonce: number
+  hiddenItems: HiddenLibraryItem[]
+  favoriteKeys: Set<string>
 
   // Search (scoped strictly to activeSource)
   searchKeyword: string
@@ -183,6 +205,8 @@ interface AppState {
   currentTrack: Track | null
   playbackOriginTab: ShelfTab
   isPlaying: boolean
+  playbackStatus: PlaybackStatus
+  playbackError: string | null
   currentTime: number
   duration: number
   volume: number
@@ -209,6 +233,7 @@ interface AppState {
   /** Keeps the clip layer mounted for a short fade-out while vinyl audio fades in */
   clipFadingOut: boolean
   toastMessage: string | null
+  toastAction: { label: string; onClick: () => void } | null
 
   // Modals & Window State
   settings: AppSettings
@@ -259,8 +284,10 @@ interface AppState {
     source: MusicSource,
     artistName: string,
     hintId?: string,
-    initialPalette?: PaletteTheme
+    initialPalette?: PaletteTheme,
+    fromRefresh?: boolean
   ) => Promise<void>
+  refreshSelectedArtist: () => Promise<void>
   clearDetailTransitionOrigin: () => void
   clearPlayerTransitionOrigin: () => void
   clearShelfReturnOrigin: () => void
@@ -294,6 +321,8 @@ interface AppState {
   playPrev: () => Promise<void>
   seekTo: (timeSec: number) => void
   setVolume: (vol: number) => void
+  reorderQueue: (fromIndex: number, toIndex: number) => void
+  retryCurrentTrack: () => Promise<void>
   syncClipPlaybackTime: (time: number, duration: number) => void
   handleClipEnded: () => void
   enterClipPlaybackIfAvailable: () => void
@@ -325,6 +354,13 @@ interface AppState {
   copySelectedPlaylistToVinyl: () => Promise<boolean>
   /** Refresh playlist lists in every loaded space after a mutation. */
   refreshPlaylistCaches: () => Promise<void>
+  refreshNativePlaylistsLocal: () => Promise<void>
+  syncNativePlaylistsToSpaces: (native: Playlist[]) => void
+  refreshHiddenItems: () => Promise<void>
+  hideAlbumFromLibrary: (album: Album) => Promise<void>
+  hidePlaylistFromLibrary: (playlist: Playlist) => Promise<void>
+  restoreHiddenItem: (key: string) => Promise<void>
+  setSourceEnabled: (source: MusicSource, enabled: boolean) => Promise<boolean>
   setShowOnboarding: (open: boolean) => void
   finishOnboarding: () => Promise<void>
   replayOnboarding: () => Promise<void>
@@ -358,7 +394,7 @@ interface AppState {
   setSourceHubTab: (tab: MusicSource) => void
   setAuthModalSource: (source: OnlineSource | null) => void
   toggleFullscreen: () => Promise<void>
-  showToast: (msg: string) => void
+  showToast: (msg: string, action?: { label: string; onClick: () => void } | null) => void
 }
 
 let audioEngine: VinylAudioEngine | null = null
@@ -367,6 +403,8 @@ let autoSkipTimer: ReturnType<typeof setTimeout> | null = null
 let sleepTimerInterval: ReturnType<typeof setInterval> | null = null
 let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
 let lastPlaybackPersistTs = 0
+let playSequence = 0
+let artistRequestSeq = 0
 let volumeUserSet = false
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
@@ -697,14 +735,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedPlaylistLoading: false,
   selectedArtist: null,
   selectedArtistLoading: false,
+  selectedArtistError: null,
+  selectedArtistHintId: null,
   artistPalette: DEFAULT_PALETTE,
   detailPalette: DEFAULT_PALETTE,
   detailTransitionOrigin: null,
   playerTransitionOrigin: null,
   shelfReturnOrigin: null,
+  detailOriginTab: null,
   shelfFocusTargetId: null,
   shelfFocusNonce: 0,
   shelfReturnFirstNonce: 0,
+  hiddenItems: [],
+  favoriteKeys: new Set<string>(),
 
   searchKeyword: '',
   searchResult: null,
@@ -715,6 +758,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   currentTrack: null,
   playbackOriginTab: 'albums',
   isPlaying: false,
+  playbackStatus: 'idle',
+  playbackError: null,
   currentTime: 0,
   duration: 0,
   volume: 0.4,
@@ -739,6 +784,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   clipPlaybackActive: false,
   clipFadingOut: false,
   toastMessage: null,
+  toastAction: null,
 
   settings: DEFAULT_APP_SETTINGS,
   showSettings: false,
@@ -759,10 +805,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   flipTargetSide: null,
   audioOutputDevices: [{ deviceId: 'default', label: __t("System default audio output") }],
 
-  showToast: (msg: string) => {
+  showToast: (msg: string, action?: { label: string; onClick: () => void } | null) => {
     if (toastTimer) clearTimeout(toastTimer)
-    set({ toastMessage: msg })
-    toastTimer = setTimeout(() => set({ toastMessage: null }), 3200)
+    set({ toastMessage: msg, toastAction: action ?? null })
+    toastTimer = setTimeout(() => set({ toastMessage: null, toastAction: null }), action ? 6000 : 3200)
   },
 
   bootstrap: async () => {
@@ -836,14 +882,47 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
           void st.playNext(false)
         },
-        onPlayStateChange: (isPlaying) => {
-          set({ isPlaying })
+        onPlayStateChange: (playing) => {
+          if (playing) {
+            set({ isPlaying: true, playbackStatus: 'playing', playbackError: null })
+          } else {
+            set((s) => ({
+              isPlaying: false,
+              playbackStatus:
+                s.playbackStatus === 'playing' ? 'idle' : s.playbackStatus
+            }))
+          }
           const st = get()
           syncMiniSnapshot(st, true)
-          if (!isPlaying) persistPlaybackSession(st, true)
+          if (!playing) persistPlaybackSession(st, true)
+        },
+        onBufferingChange: (buffering) => {
+          const st = get()
+          if (!st.currentTrack || st.clipPlaybackActive) return
+          if (buffering) {
+            set((s) => ({
+              isPlaying: false,
+              playbackStatus: s.playbackStatus === 'playing' ? 'stalled' : s.playbackStatus
+            }))
+          }
         },
         onError: (msg) => {
-          get().showToast(msg)
+          const st = get()
+          if (!st.currentTrack || st.clipPlaybackActive) return
+          // Initial load errors are handled by the retry loop inside playTrackList;
+          // only a failure after playback has started becomes a persistent error.
+          if (
+            st.playbackStatus === 'resolving' ||
+            st.playbackStatus === 'buffering' ||
+            st.playbackStatus === 'retrying'
+          ) {
+            return
+          }
+          set({
+            isPlaying: false,
+            playbackStatus: 'error',
+            playbackError: msg || __t("Audio stream failed to load. Check the network and try again.")
+          })
         },
         onRemotePlay: () => {
           const st = get()
@@ -1138,27 +1217,61 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     await Promise.all([get().refreshLocalFolders(), get().refreshAuthStatuses()])
 
+    // One-time migration: anonymous YouTube is search-only and no longer auto-connects
+    // as a library source. It can be enabled manually in the source hub.
+    let runtimeSettings = get().settings
+    if (!runtimeSettings.sourceEnableMigrationDone && window.vinylAPI) {
+      const stNow = get()
+      const disabled = new Set<MusicSource>(runtimeSettings.disabledSources ?? [])
+      if (stNow.authStatuses.youtube?.loggedIn && stNow.authStatuses.youtube.loginMethod === 'anonymous') {
+        disabled.add('youtube')
+      }
+      await get().updateSettings({
+        disabledSources: Array.from(disabled),
+        sourceEnableMigrationDone: true
+      })
+      runtimeSettings = get().settings
+    }
+
+    if (window.vinylAPI) {
+      const [favTracks, hidden] = await Promise.all([
+        window.vinylAPI.getVinylPlaylistTracks(FAVORITES_PLAYLIST_ID).catch(() => []),
+        window.vinylAPI.getHiddenItems().catch(() => [])
+      ])
+      set({
+        favoriteKeys: new Set(favTracks.map((t) => favoriteTrackKey(t))),
+        hiddenItems: hidden
+      })
+    }
+
     // Restore the last used space. A fresh profile with 2+ connected sources opens
     // the unified "All sources" library. The new onboarding is shown once for
     // every profile (versioned), including existing users after the update.
     const { localFolders, authStatuses } = get()
+    const disabledSet = new Set<MusicSource>(runtimeSettings.disabledSources ?? [])
     const connectedRealSources: MusicSource[] = [
-      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)),
-      ...(localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSet.has(src)),
+      ...(localFolders.length > 0 && !disabledSet.has('local') ? (['local'] as MusicSource[]) : [])
     ]
     const validLastSource: LibrarySource | null =
-      settings.lastSource === 'all' ||
-      (settings.lastSource && (settings.lastSource === 'local' || ALL_ONLINE_SOURCES.includes(settings.lastSource as OnlineSource)))
-        ? settings.lastSource
+      runtimeSettings.lastSource === 'all' ||
+      (runtimeSettings.lastSource &&
+        !disabledSet.has(runtimeSettings.lastSource) &&
+        (runtimeSettings.lastSource === 'local' ||
+          ALL_ONLINE_SOURCES.includes(runtimeSettings.lastSource as OnlineSource)))
+        ? runtimeSettings.lastSource
         : null
     let initialSource: LibrarySource =
       validLastSource ?? (connectedRealSources.length >= 2 ? 'all' : connectedRealSources[0] ?? 'local')
     if (initialSource === 'all' && connectedRealSources.length === 0) initialSource = 'local'
+    if (initialSource !== 'all' && disabledSet.has(initialSource)) {
+      initialSource = connectedRealSources[0] ?? 'local'
+    }
 
     // While onboarding is open, preload the exact space that "Open the library" will
     // land on. The listener picks appearance/sources while the library loads behind
     // the overlay, so the shelf is ready without a loading screen at the end.
-    const needsOnboarding = (settings.onboardingVersion ?? 0) < 2
+    const needsOnboarding = (runtimeSettings.onboardingVersion ?? 0) < 2
     const onboardingTarget: LibrarySource =
       connectedRealSources.length >= 2 ? 'all' : connectedRealSources[0] ?? 'local'
     const preloadSource: LibrarySource = needsOnboarding ? onboardingTarget : initialSource
@@ -1199,25 +1312,49 @@ export const useAppStore = create<AppState>((set, get) => ({
         [source]: { ...s.spaces[source], loading: true }
       }
     }))
+    // Native Vinyl playlists live in SQLite: show them immediately without waiting
+    // for any music service to respond.
+    let nativePlaylists: Playlist[] | null = null
     try {
-      const [shelf, playlists] = await Promise.all([
-        window.vinylAPI.getAlbumShelf(source),
-        window.vinylAPI.getPlaylists(source)
-      ])
-      sourceTransientRetries.delete(source)
-      set((s) => ({
-        spaces: {
-          ...s.spaces,
-          [source]: {
-            ...s.spaces[source],
-            shelf,
-            playlists,
-            exploreFeed: s.spaces[source].exploreFeed ?? readCachedExploreFeed(source),
-            loading: false,
-            loaded: true
+      nativePlaylists = await window.vinylAPI.listVinylPlaylists()
+      if (nativePlaylists) {
+        set((s) => ({
+          spaces: {
+            ...s.spaces,
+            [source]: { ...s.spaces[source], playlists: nativePlaylists! }
           }
+        }))
+      }
+    } catch {
+      nativePlaylists = null
+    }
+
+    const [shelfRes, playlistsRes] = await Promise.allSettled([
+      window.vinylAPI.getAlbumShelf(source),
+      window.vinylAPI.getPlaylists(source)
+    ])
+    const shelfOk = shelfRes.status === 'fulfilled' ? shelfRes.value : null
+    const playlistsOk =
+      playlistsRes.status === 'fulfilled'
+        ? playlistsRes.value
+        : nativePlaylists ?? get().spaces[source]?.playlists ?? []
+
+    set((s) => ({
+      spaces: {
+        ...s.spaces,
+        [source]: {
+          ...s.spaces[source],
+          ...(shelfOk ? { shelf: shelfOk } : {}),
+          playlists: playlistsOk,
+          exploreFeed: s.spaces[source].exploreFeed ?? readCachedExploreFeed(source),
+          loading: false,
+          loaded: true
         }
-      }))
+      }
+    }))
+
+    if (shelfOk) {
+      sourceTransientRetries.delete(source)
       // Silently pre-warm the Explore feed in the background.
       if (!exploreWarmedThisSession.has(source)) {
         exploreWarmedThisSession.add(source)
@@ -1225,17 +1362,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else if (get().spaces[source].shelfTab === 'explore' && !get().spaces[source].exploreFeed) {
         void get().loadExploreFeed(source, false)
       }
-    } catch (err) {
-      set((s) => ({
-        spaces: {
-          ...s.spaces,
-          [source]: {
-            ...s.spaces[source],
-            loading: false,
-            loaded: Boolean(s.spaces[source]?.loaded || s.spaces[source]?.shelf)
-          }
-        }
-      }))
+    } else {
+      const err = shelfRes.status === 'rejected' ? shelfRes.reason : new Error('shelf failed')
       get().showToast(__tTpl("Failed to load audio source: {0}", [err instanceof Error ? err.message : __t("Network error")]))
       const retries = sourceTransientRetries.get(source) ?? 0
       if (source !== 'local' && retries < 2) {
@@ -1504,7 +1632,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         selectedAlbum: album,
         selectedAlbumLoading: !album.tracks || album.tracks.length === 0,
         detailPalette: origin?.palette ?? s.detailPalette,
-        detailTransitionOrigin: origin?.rect ?? null
+        detailTransitionOrigin: origin?.rect ?? null,
+        detailOriginTab: s.spaces[s.activeSource]?.shelfTab ?? 'albums'
       }
     })
 
@@ -1558,7 +1687,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         selectedPlaylistTracks: playlist.tracks ?? [],
         selectedPlaylistLoading: !playlist.tracks,
         detailPalette: origin?.palette ?? s.detailPalette,
-        detailTransitionOrigin: origin?.rect ?? null
+        detailTransitionOrigin: origin?.rect ?? null,
+        detailOriginTab: s.spaces[s.activeSource]?.shelfTab ?? 'playlists'
       }
     })
 
@@ -1580,47 +1710,154 @@ export const useAppStore = create<AppState>((set, get) => ({
     source: MusicSource,
     artistName: string,
     hintId?: string,
-    initialPalette?: PaletteTheme
+    initialPalette?: PaletteTheme,
+    fromRefresh = false
   ) => {
     const cleanName = artistName.trim()
     if (!cleanName) return
-    set((s) => {
-      const nextStack = pushViewStack(s.viewStack, s.activeView, 'artistDetail')
-      const reuseSameArtist =
-        s.selectedArtist &&
-        s.selectedArtist.source === source &&
-        s.selectedArtist.name === cleanName &&
-        (s.selectedArtist.hotTracks.length > 0 || s.selectedArtist.albums.length > 0)
-      return {
-        viewStack: nextStack,
-        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
-        activeView: 'artistDetail',
-        showLyrics: false,
-        selectedArtist: reuseSameArtist
-          ? s.selectedArtist
-          : {
-              id: hintId || `loading-${cleanName}`,
-              source,
-              name: cleanName,
-              bio: '',
-              hotTracks: [],
-              albums: []
-            },
-        selectedArtistLoading: !reuseSameArtist,
-        artistPalette: reuseSameArtist ? s.artistPalette : (initialPalette ?? s.playerPalette)
-      }
-    })
+    const requestId = ++artistRequestSeq
+    if (fromRefresh) {
+      set({
+        selectedArtistLoading: true,
+        selectedArtistError: null,
+        selectedArtistHintId: hintId ?? get().selectedArtistHintId
+      })
+    } else {
+      set((s) => {
+        const nextStack = pushViewStack(s.viewStack, s.activeView, 'artistDetail')
+        const reuseSameArtist =
+          s.selectedArtist &&
+          s.selectedArtist.source === source &&
+          s.selectedArtist.name === cleanName &&
+          !s.selectedArtistError &&
+          (s.selectedArtist.hotTracks.length > 0 || s.selectedArtist.albums.length > 0)
+        return {
+          viewStack: nextStack,
+          previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+          activeView: 'artistDetail',
+          showLyrics: false,
+          selectedArtistError: null,
+          selectedArtistHintId: hintId ?? null,
+          selectedArtist: reuseSameArtist
+            ? s.selectedArtist
+            : {
+                id: hintId || `loading-${cleanName}`,
+                source,
+                name: cleanName,
+                bio: '',
+                hotTracks: [],
+                albums: []
+              },
+          selectedArtistLoading: !reuseSameArtist,
+          artistPalette: reuseSameArtist ? s.artistPalette : (initialPalette ?? s.playerPalette)
+        }
+      })
+    }
 
     if (!window.vinylAPI) {
       set({ selectedArtistLoading: false })
       return
     }
 
+    const buildLibraryFallback = (): ArtistDetail | null => {
+      const norm = (value: string) =>
+        value
+          .toLowerCase()
+          .replace(/ё/g, 'е')
+          .replace(/[^\p{L}\p{N}]+/gu, ' ')
+          .trim()
+      const target = norm(cleanName)
+      if (!target) return null
+      const artistMatches = (artist: string) =>
+        String(artist ?? '')
+          .split(/\s*(?:\/|,|&|;|\bfeat\.?\b|\bft\.?\b)\s*/i)
+          .map((part) => norm(part))
+          .filter(Boolean)
+          .some((part) => part === target || part.includes(target) || target.includes(part))
+      const st = get()
+      const seenAlbums = new Set<string>()
+      const seenTracks = new Set<string>()
+      const albums: Album[] = []
+      const tracks: Track[] = []
+      const addAlbum = (album: Album) => {
+        const key = `${album.source}::${album.id}`
+        if (seenAlbums.has(key)) return
+        seenAlbums.add(key)
+        albums.push(album)
+        for (const t of album.tracks ?? []) addTrack(t)
+      }
+      const addTrack = (t: Track) => {
+        const key = `${t.source}::${t.id}`
+        if (seenTracks.has(key)) return
+        seenTracks.add(key)
+        tracks.push(t)
+      }
+      for (const sp of Object.values(st.spaces)) {
+        const shelf = sp?.shelf
+        if (!shelf) continue
+        for (const alb of [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]) {
+          if (artistMatches(alb.artist)) {
+            addAlbum(alb)
+          } else {
+            for (const t of alb.tracks ?? []) {
+              if (artistMatches(t.artist)) addTrack(t)
+            }
+          }
+        }
+        const feed = sp.exploreFeed
+        if (feed) {
+          for (const t of [...feed.guessYouLike, ...feed.daily30, ...feed.similarTracks]) {
+            if (artistMatches(t.artist)) addTrack(t)
+          }
+        }
+      }
+      if (albums.length === 0 && tracks.length === 0) return null
+      albums.sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+      tracks.sort((a, b) => (b.playCount ?? 0) - (a.playCount ?? 0))
+      return {
+        id: hintId || `library-artist-${target}`,
+        source,
+        name: cleanName,
+        avatarUrl: albums[0]?.coverUrl ?? tracks[0]?.coverUrl,
+        bio: __tTpl("From your library: {0} releases and {1} tracks by {2}.", [
+          albums.length,
+          tracks.length,
+          cleanName
+        ]),
+        hotTracks: tracks.slice(0, 60),
+        albums
+      }
+    }
+
     try {
-      const detail = await window.vinylAPI.getArtistDetail(source, cleanName, hintId)
-      if (get().activeView === 'artistDetail' && get().selectedArtist?.name === cleanName) {
+      let detail = await window.vinylAPI
+        .getArtistDetailUnified(source, cleanName, hintId)
+        .catch(() => null)
+      const isEmpty = !detail || (detail.hotTracks.length === 0 && detail.albums.length === 0)
+      if (isEmpty) {
+        const fallback = buildLibraryFallback()
+        if (fallback) {
+          detail = detail
+            ? {
+                ...fallback,
+                id: detail.id || fallback.id,
+                name: detail.name || fallback.name,
+                avatarUrl: detail.avatarUrl || fallback.avatarUrl,
+                bio: detail.bio || fallback.bio
+              }
+            : fallback
+        }
+      }
+      const latest = requestId === artistRequestSeq
+      const samePage = latest && get().activeView === 'artistDetail' && get().selectedArtist?.name === cleanName
+      if (latest) {
+        if (!samePage) return
         if (detail) {
-          set({ selectedArtist: detail, selectedArtistLoading: false })
+          set({
+            selectedArtist: detail,
+            selectedArtistLoading: false,
+            selectedArtistError: null
+          })
           if (detail.avatarUrl) {
             void extractPaletteFromUrl(detail.avatarUrl).then((palette) => {
               if (get().selectedArtist?.id === detail.id) {
@@ -1629,12 +1866,36 @@ export const useAppStore = create<AppState>((set, get) => ({
             })
           }
         } else {
-          set({ selectedArtistLoading: false })
+          set({
+            selectedArtistLoading: false,
+            selectedArtistError: __t(
+              "Could not load the artist profile. Check the connection and try again."
+            )
+          })
         }
       }
     } catch {
-      set({ selectedArtistLoading: false })
+      if (requestId === artistRequestSeq) {
+        set({
+          selectedArtistLoading: false,
+          selectedArtistError: __t(
+            "Could not load the artist profile. Check the connection and try again."
+          )
+        })
+      }
     }
+  },
+
+  refreshSelectedArtist: async () => {
+    const artist = get().selectedArtist
+    if (!artist) return
+    await get().openArtist(
+      artist.source,
+      artist.name,
+      get().selectedArtistHintId ?? undefined,
+      get().artistPalette,
+      true
+    )
   },
 
   openPlayerView: () => {
@@ -1770,17 +2031,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       const rect = el?.getBoundingClientRect()
       set((s) => {
         const curTab = s.spaces[activeSource].shelfTab
-        // Preserve 'explore' / 'colorwheel' so returning from detail lands right back on the originating tab!
-        const nextTab: ShelfTab =
-          curTab === 'explore' || curTab === 'colorwheel'
-            ? curTab
-            : isPl
-              ? 'playlists'
+        const originTab = s.detailOriginTab
+        // Preserve the originating tab, including Singles. Returning from an album
+        // opened from Singles must never jump to the start of Albums.
+        const nextTab: ShelfTab = isPl
+          ? originTab === 'explore' || originTab === 'colorwheel'
+            ? originTab
+            : 'playlists'
+          : originTab === 'singles'
+            ? 'singles'
+            : originTab === 'explore' || originTab === 'colorwheel'
+              ? originTab
               : 'albums'
         return {
           activeView: 'shelf',
           viewStack: [],
           previousView: 'shelf',
+          detailOriginTab: null,
+          shelfFocusNonce: s.shelfFocusNonce + 1,
           spaces: {
             ...s.spaces,
             [activeSource]: {
@@ -1847,18 +2115,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       const el = document.querySelector('.detail-sleeve')
       const rect = el?.getBoundingClientRect()
       set((s) => {
-        const curTab = s.spaces[activeSource].shelfTab
-        const nextTab: ShelfTab =
-          curTab === 'explore' || curTab === 'colorwheel'
-            ? curTab
-            : isPl
-              ? 'playlists'
+        const originTab = s.detailOriginTab
+        const nextTab: ShelfTab = isPl
+          ? originTab === 'explore' || originTab === 'colorwheel'
+            ? originTab
+            : 'playlists'
+          : originTab === 'singles'
+            ? 'singles'
+            : originTab === 'explore' || originTab === 'colorwheel'
+              ? originTab
               : 'albums'
         return {
           activeView: 'shelf',
           previousView: 'shelf',
           viewStack: [],
           showLyrics: false,
+          detailOriginTab: null,
+          shelfFocusNonce: s.shelfFocusNonce + 1,
           spaces: {
             ...s.spaces,
             [activeSource]: {
@@ -2047,6 +2320,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       autoSkipTimer = null
     }
     restoredAudioPending = false
+    const requestId = ++playSequence
+    const stillCurrent = () =>
+      requestId === playSequence && get().currentTrack?.id === track.id
     const idx = Math.max(0, Math.min(tracks.length - 1, startIndex))
     const track = tracks[idx]
 
@@ -2076,6 +2352,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         queue: tracks,
         queueIndex: idx,
         currentTrack: track,
+        isPlaying: false,
+        playbackStatus: 'resolving',
+        playbackError: null,
         crossAlbumHop: preserveCrossAlbumHop ? s.crossAlbumHop : false,
         crossAlbumVisitedIds: preserveCrossAlbumHop ? s.crossAlbumVisitedIds : [],
         guessRadioMode: preserveCrossAlbumHop ? s.guessRadioMode : false,
@@ -2091,7 +2370,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         currentClip: null,
         clipPlaybackActive: false,
         clipFadingOut: false,
-        playerPalette: fromDetail ? s.detailPalette : s.playerPalette,
+        playerPalette: fromDetail ? s.detailPalette : DEFAULT_PALETTE,
         playerTransitionOrigin: detailRect
           ? {
               left: detailRect.left,
@@ -2120,12 +2399,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       } catch {
         resolvedClip = null
       }
-      if (get().currentTrack?.id !== track.id) return
+      if (!stillCurrent()) return
       set({ currentClip: resolvedClip })
     }
 
     // Extract dynamic palette for turntable backdrop + tinted vinyl
     void extractPaletteFromUrl(track.coverUrl).then((palette) => {
+      if (!stillCurrent()) return
       set({ playerPalette: palette })
       syncMiniSnapshot(get(), true)
     })
@@ -2201,109 +2481,122 @@ export const useAppStore = create<AppState>((set, get) => ({
       prefetchNeighborLyrics(tracks, idx)
     }
 
-    try {
-      const quality = get().settings.audioQuality
-      const resolution = await window.vinylAPI.resolveStream(track, quality)
-      if (get().currentTrack?.id !== track.id) return
+    const clipMode =
+      Boolean(resolvedClip) &&
+      get().settings.clipBackgroundEnabled !== false &&
+      get().activeView === 'player'
+    const requestedQuality = get().settings.audioQuality
+    const candidates: Track[] = [track]
+    for (const alt of track.availability ?? []) {
+      if (!alt?.track) continue
+      if (candidates.some((c) => c.source === alt.track.source && c.id === alt.track.id)) continue
+      candidates.push(alt.track)
+    }
+    const attemptErrors: string[] = []
+    let started = false
+    let finalNotice: string | undefined
+
+    const tryLoad = async (candidate: Track, q: AudioQuality): Promise<boolean> => {
+      if (!stillCurrent()) return false
+      let resolution: Awaited<ReturnType<NonNullable<typeof window.vinylAPI>['resolveStream']>>
+      try {
+        resolution = await window.vinylAPI!.resolveStream(candidate, q)
+      } catch (err) {
+        attemptErrors.push(cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed")))
+        return false
+      }
+      if (!stillCurrent()) return false
+      if (!resolution?.url) {
+        attemptErrors.push(resolution?.notice || __t("The audio stream of this track is temporarily unavailable"))
+        return false
+      }
       set({
         actualQuality: resolution.actualQuality,
         streamNotice: resolution.notice ?? null,
-        streamOffsetSec: resolution.previewStartSec ?? 0
+        streamOffsetSec: resolution.previewStartSec ?? 0,
+        playbackStatus: 'buffering',
+        playbackError: null,
+        isPlaying: false
       })
-      if (resolution.notice) {
-        get().showToast(resolution.notice)
-      }
-      const clipMode =
-        Boolean(resolvedClip) &&
-        get().settings.clipBackgroundEnabled !== false &&
-        get().activeView === 'player'
       try {
-        await audioEngine?.loadAndPlay(track, resolution.url, {
+        await audioEngine?.loadAndPlay(candidate, resolution.url, {
           ...transitionOpts,
           suppressPlayback: clipMode
         })
-      } catch {
-        if (resolution.actualQuality !== 'standard' && track.source !== 'local') {
-
-          // If higher-tier codec fails to decode in Chromium, retry once on standard quality
-          const fallback = await window.vinylAPI.resolveStream(track, 'standard')
-          if (get().currentTrack?.id !== track.id) return
-          set({
-            actualQuality: fallback.actualQuality,
-            streamNotice: fallback.notice ?? null,
-            streamOffsetSec: fallback.previewStartSec ?? 0
-          })
-          await audioEngine?.loadAndPlay(track, fallback.url, {
-            ...transitionOpts,
-            suppressPlayback: clipMode
-          })
-        } else {
-          throw new Error(__t("The audio stream of this track cannot be played temporarily or is restricted by copyright/VIP permissions"))
-        }
-      }
-      // Playback succeeded — reset auto-skip guard & persist session immediately
-      consecutiveAutoSkips = 0
-      lastSkipDirection = 1
-      if (clipMode && resolvedClip) {
-        clearClipFadeOutTimer()
-        set({
-          clipPlaybackActive: true,
-          clipFadingOut: false,
-          currentTime: 0,
-          duration: resolvedClip.video_duration_sec || track.duration || 0,
-          isPlaying: true
-        })
-      } else if (get().clipPlaybackActive) {
-        set({ clipPlaybackActive: false, clipFadingOut: false })
-      }
-      syncMiniSnapshot(get(), true)
-      persistPlaybackSession(get(), true)
-    } catch (err) {
-      if (get().currentTrack?.id !== track.id) return
-      set({ isPlaying: false })
-      const rawMsg = cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed"))
-      const state = get()
-      const maxSkips = Math.min(state.queue.length - 1, 8)
-
-      if (state.crossAlbumHop && consecutiveAutoSkips < 8) {
-        consecutiveAutoSkips += 1
-        get().showToast(__tTpl("\"{0}\" cannot be played at the moment. It will automatically switch to the next random album.", [track.title]))
-        autoSkipTimer = setTimeout(() => {
-          autoSkipTimer = null
-          const latest = get()
-          if (latest.currentTrack?.id === track.id && latest.crossAlbumHop) {
-            void latest.playNextRandomAlbumTrack(false)
-          }
-        }, 280)
-      } else if (state.queue.length > 1 && consecutiveAutoSkips < maxSkips) {
-        consecutiveAutoSkips += 1
-        get().showToast(__tTpl("\"{0}\" cannot be played at the moment and has been automatically skipped.", [track.title]))
-        const dir = lastSkipDirection
-        let nextIdx: number
-        if (state.shuffle) {
-          do {
-            nextIdx = Math.floor(Math.random() * state.queue.length)
-          } while (nextIdx === idx)
-        } else {
-          nextIdx = (idx + dir + state.queue.length) % state.queue.length
-        }
-        autoSkipTimer = setTimeout(() => {
-          autoSkipTimer = null
-          const latest = get()
-          if (latest.currentTrack?.id === track.id && latest.queue.length > 1) {
-            void latest.playTrackList(latest.queue, nextIdx, false)
-          }
-        }, 260)
-      } else {
-        consecutiveAutoSkips = 0
-        const friendly = rawMsg.includes('no supported source')
-          ? __t("The audio stream of this track is temporarily unavailable or restricted by platform permissions")
-          : state.queue.length > 1
-            ? __t("Multiple consecutive songs in the queue have no audio source to play and have stopped skipping.")
-            : rawMsg
-        get().showToast(friendly)
+        if (!stillCurrent()) return false
+        finalNotice = resolution.notice
+        return true
+      } catch (err) {
+        attemptErrors.push(cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed")))
+        return false
       }
     }
+
+    for (let ci = 0; ci < candidates.length && !started; ci++) {
+      if (!stillCurrent()) return
+      const candidate = candidates[ci]
+      const maxAttempts = ci === 0 ? 3 : 2
+      const qualities: AudioQuality[] = [requestedQuality]
+      if (candidate.source !== 'local' && requestedQuality !== 'standard') qualities.push('standard')
+      for (let attempt = 0; attempt < maxAttempts && !started; attempt++) {
+        if (!stillCurrent()) return
+        const isRetry = ci > 0 || attempt > 0
+        if (isRetry) {
+          set({
+            playbackStatus: 'retrying',
+            playbackError: null,
+            isPlaying: false
+          })
+          await new Promise((resolve) => setTimeout(resolve, 650 * attempt + 450 * ci))
+          if (!stillCurrent()) return
+        }
+        for (const q of qualities) {
+          if (!stillCurrent()) return
+          if (await tryLoad(candidate, q)) {
+            started = true
+            break
+          }
+          if (!stillCurrent()) return
+        }
+      }
+    }
+
+    if (!stillCurrent()) return
+    if (!started) {
+      const rawMsg = attemptErrors[attemptErrors.length - 1] ?? ''
+      const lower = rawMsg.toLowerCase()
+      const friendly =
+        lower.includes('no supported source') || lower.includes('not found') || lower.includes('unavailable')
+          ? __t("The audio stream of this track is temporarily unavailable or restricted by platform permissions")
+          : __t("Could not load the audio stream. Check your connection and try again.")
+      set({
+        isPlaying: false,
+        playbackStatus: 'error',
+        playbackError: friendly
+      })
+      return
+    }
+
+    // Playback succeeded — reset auto-skip guard & persist session immediately
+    consecutiveAutoSkips = 0
+    lastSkipDirection = 1
+    if (clipMode && resolvedClip) {
+      clearClipFadeOutTimer()
+      set({
+        clipPlaybackActive: true,
+        clipFadingOut: false,
+        currentTime: 0,
+        duration: resolvedClip.video_duration_sec || track.duration || 0,
+        isPlaying: true,
+        playbackStatus: 'playing',
+        playbackError: null
+      })
+    } else if (get().clipPlaybackActive) {
+      set({ clipPlaybackActive: false, clipFadingOut: false })
+    }
+    if (finalNotice) get().showToast(finalNotice)
+    syncMiniSnapshot(get(), true)
+    persistPlaybackSession(get(), true)
   },
 
   togglePlayPause: async () => {
@@ -2318,6 +2611,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       currentClip
     } = get()
     if (!currentTrack) return
+    const playbackStatus = get().playbackStatus
+    if (playbackStatus === 'error') {
+      await get().retryCurrentTrack()
+      return
+    }
+    if (
+      playbackStatus === 'resolving' ||
+      playbackStatus === 'buffering' ||
+      playbackStatus === 'retrying'
+    ) {
+      return
+    }
     if (clipPlaybackActive && currentClip) {
       if (isPlaying) {
         clipPlaybackController?.pause()
@@ -2674,6 +2979,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     persistPlaybackSession(get(), true)
   },
 
+  reorderQueue: (fromIndex: number, toIndex: number) => {
+    const st = get()
+    const moved = reorderQueueList(st.queue, st.queueIndex, fromIndex, toIndex)
+    if (!moved) return
+    set({ queue: moved.queue, queueIndex: moved.queueIndex })
+    persistPlaybackSession(get(), true)
+  },
+
+  retryCurrentTrack: async () => {
+    const st = get()
+    const track = st.currentTrack
+    if (!track) return
+    const resumeAt = st.currentTime
+    const queue = st.queue.length > 0 ? st.queue : [track]
+    const idx = Math.max(0, Math.min(queue.length - 1, st.queueIndex >= 0 ? st.queueIndex : 0))
+    await st.playTrackList(queue, idx, false, st.crossAlbumHop)
+    if (resumeAt > 1 && get().currentTrack?.id === track.id) {
+      window.setTimeout(() => {
+        if (get().currentTrack?.id === track.id) {
+          audioEngine?.seek(resumeAt)
+          set({ currentTime: resumeAt })
+        }
+      }, 180)
+    }
+  },
+
   toggleShuffle: () => {
     set((s) => ({ shuffle: !s.shuffle }))
     persistPlaybackSession(get(), true)
@@ -2718,84 +3049,79 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleLikeTrack: async (track: Track) => {
     if (!window.vinylAPI) return
-    const prevLiked = Boolean(track.liked)
-    const targetLiked = !prevLiked
+    const key = favoriteTrackKey(track)
+    const targetFavorite = !get().favoriteKeys.has(key)
 
-    const applyLikedState = (likedVal: boolean) => {
-      set((s) => ({
-        selectedAlbum: s.selectedAlbum
-          ? {
-              ...s.selectedAlbum,
-              tracks: s.selectedAlbum.tracks?.map((t) =>
-                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
-              )
-            }
-          : null,
-        selectedPlaylistTracks: s.selectedPlaylistTracks.map((t) =>
-          t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
-        ),
-        selectedArtist: s.selectedArtist
-          ? {
-              ...s.selectedArtist,
-              hotTracks: s.selectedArtist.hotTracks.map((t) =>
-                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
-              )
-            }
-          : null,
-        queue: s.queue.map((t) =>
-          t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
-        ),
-        currentTrack:
-          s.currentTrack?.id === track.id && s.currentTrack?.source === track.source
-            ? { ...s.currentTrack, liked: likedVal }
-            : s.currentTrack,
-        searchResult: s.searchResult
-          ? {
-              ...s.searchResult,
-              tracks: s.searchResult.tracks.map((t) =>
-                t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
-              )
-            }
-          : null,
-        spaces: (() => {
-          const sp = s.spaces[track.source]
-          if (!sp?.exploreFeed) return s.spaces
-          const patchList = (list: Track[]) =>
-            list.map((t) =>
-              t.id === track.id && t.source === track.source ? { ...t, liked: likedVal } : t
+    const applyFavorite = (favorite: boolean) => {
+      set((s) => {
+        const favoriteKeys = new Set(s.favoriteKeys)
+        if (favorite) favoriteKeys.add(key)
+        else favoriteKeys.delete(key)
+        const delta = favorite ? 1 : -1
+        const spaces = { ...s.spaces }
+        for (const spaceKey of Object.keys(spaces) as LibrarySource[]) {
+          const sp = spaces[spaceKey]
+          if (!sp) continue
+          spaces[spaceKey] = {
+            ...sp,
+            playlists: sp.playlists.map((p) =>
+              p.id === FAVORITES_PLAYLIST_ID
+                ? { ...p, trackCount: Math.max(0, p.trackCount + delta) }
+                : p
             )
-          return {
-            ...s.spaces,
-            [track.source]: {
-              ...sp,
-              exploreFeed: {
-                ...sp.exploreFeed,
-                guessYouLike: patchList(sp.exploreFeed.guessYouLike),
-                daily30: patchList(sp.exploreFeed.daily30),
-                top30Days: patchList(sp.exploreFeed.top30Days),
-                similarTracks: patchList(sp.exploreFeed.similarTracks)
-              }
-            }
           }
-        })()
-      }))
+        }
+        let selectedPlaylistTracks = s.selectedPlaylistTracks
+        let selectedPlaylist = s.selectedPlaylist
+        if (s.selectedPlaylist?.isFavoritesPlaylist) {
+          if (favorite) {
+            const exists = selectedPlaylistTracks.some(
+              (t) => t.source === track.source && t.id === track.id
+            )
+            selectedPlaylistTracks = exists ? selectedPlaylistTracks : [...selectedPlaylistTracks, track]
+          } else {
+            selectedPlaylistTracks = selectedPlaylistTracks.filter(
+              (t) => !(t.source === track.source && t.id === track.id)
+            )
+          }
+          selectedPlaylist = { ...s.selectedPlaylist, trackCount: selectedPlaylistTracks.length }
+        }
+        return {
+          favoriteKeys,
+          spaces,
+          selectedPlaylistTracks,
+          selectedPlaylist
+        }
+      })
     }
 
-    // Optimistic UI update for snappy feedback
-    applyLikedState(targetLiked)
-
+    applyFavorite(targetFavorite)
     try {
-      const res = await window.vinylAPI.toggleLikeTrack(track, targetLiked)
-      if (!res.ok) {
-        applyLikedState(prevLiked)
-        get().showToast(res.message || __t("Synchronization of collections failed, please check account login status"))
-        return
+      if (targetFavorite) {
+        const res = await window.vinylAPI.addTrackToVinylPlaylist(FAVORITES_PLAYLIST_ID, track)
+        if (!res.ok) {
+          applyFavorite(false)
+          get().showToast(res.message || __t("Failed to add to Favorites"))
+          return
+        }
+        get().showToast(res.alreadyExists ? __t("Already in Favorites") : __t("Added to Favorites"))
+      } else {
+        const res = await window.vinylAPI.removeTrackFromVinylPlaylist(
+          FAVORITES_PLAYLIST_ID,
+          track.source,
+          track.id
+        )
+        if (!res.ok) {
+          applyFavorite(true)
+          get().showToast(res.message || __t("Failed to update Favorites"))
+          return
+        }
+        get().showToast(__t("Removed from Favorites"))
       }
-      applyLikedState(res.liked)
-      if (res.message) get().showToast(res.message)
+      await get().refreshNativePlaylistsLocal()
     } catch {
-      applyLikedState(prevLiked)
-      get().showToast(__t("Synchronization of collections failed, please try again later."))
+      applyFavorite(!targetFavorite)
+      get().showToast(__t("Failed to update Favorites"))
     }
   },
 
@@ -2856,8 +3182,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ playlistPickerTrack: null })
   },
 
+  syncNativePlaylistsToSpaces: (native: Playlist[]) => {
+    const fav = native.find((p) => p.isFavoritesPlaylist) ?? null
+    set((s) => {
+      const next = { ...s.spaces }
+      for (const key of Object.keys(next) as LibrarySource[]) {
+        const sp = next[key]
+        if (!sp) continue
+        const providerOnly = (sp.playlists ?? []).filter((p) => !p.isVinylPlaylist && !p.isFavoritesPlaylist)
+        // Preserve favorites first; keep provider order as returned by the source.
+        const merged = [...native, ...providerOnly]
+        next[key] = { ...sp, playlists: merged }
+      }
+      const sel = s.selectedPlaylist
+      const updatedSel =
+        sel?.isVinylPlaylist
+          ? native.find((p) => p.id === sel.id) ?? sel
+          : sel
+      const favoriteKeys = fav ? s.favoriteKeys : s.favoriteKeys
+      return {
+        spaces: next,
+        selectedPlaylist: updatedSel,
+        favoriteKeys
+      }
+    })
+  },
+
+  refreshNativePlaylistsLocal: async () => {
+    if (!window.vinylAPI) return
+    const native = await window.vinylAPI.listVinylPlaylists().catch(() => null)
+    if (native) get().syncNativePlaylistsToSpaces(native)
+  },
+
   refreshPlaylistCaches: async () => {
     if (!window.vinylAPI) return
+    // Native playlists are local and immediate. Provider lists refresh independently.
+    await get().refreshNativePlaylistsLocal()
     const st = get()
     const keys = (Object.keys(st.spaces) as LibrarySource[]).filter(
       (k) => st.spaces[k].loaded || k === st.activeSource
@@ -2885,13 +3245,36 @@ export const useAppStore = create<AppState>((set, get) => ({
         return res
       }
       if (!res.alreadyExists) {
-        await get().refreshPlaylistCaches()
-        set((s) => ({
-          selectedPlaylist:
-            s.selectedPlaylist?.id === playlist.id && s.selectedPlaylist.source === playlist.source
-              ? { ...s.selectedPlaylist, trackCount: s.selectedPlaylist.trackCount + 1 }
-              : s.selectedPlaylist
-        }))
+        if (playlist.isVinylPlaylist) {
+          set((s) => {
+            const next = { ...s.spaces }
+            for (const key of Object.keys(next) as LibrarySource[]) {
+              const sp = next[key]
+              if (!sp) continue
+              next[key] = {
+                ...sp,
+                playlists: sp.playlists.map((p) =>
+                  p.id === playlist.id ? { ...p, trackCount: p.trackCount + 1 } : p
+                )
+              }
+            }
+            const fav = playlist.isFavoritesPlaylist
+              ? new Set([...s.favoriteKeys, favoriteTrackKey(track)])
+              : s.favoriteKeys
+            return {
+              spaces: next,
+              favoriteKeys: fav,
+              selectedPlaylist:
+                s.selectedPlaylist?.id === playlist.id && s.selectedPlaylist.source === playlist.source
+                  ? { ...s.selectedPlaylist, trackCount: s.selectedPlaylist.trackCount + 1 }
+                  : s.selectedPlaylist
+            }
+          })
+        } else {
+          await get().refreshPlaylistCaches()
+        }
+      } else if (playlist.isFavoritesPlaylist) {
+        set((s) => ({ favoriteKeys: new Set([...s.favoriteKeys, favoriteTrackKey(track)]) }))
       }
       // If added to the "Liked" playlist, also reflect liked state immediately on UI
       if (playlist.isLikedPlaylist) {
@@ -2922,7 +3305,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!window.vinylAPI) return null
     try {
       const created = await window.vinylAPI.createVinylPlaylist(title, trackToAdd ?? null)
-      await get().refreshPlaylistCaches()
+      await get().refreshNativePlaylistsLocal()
       return created
     } catch {
       get().showToast(__t("Failed to create playlist, please try again later"))
@@ -2950,13 +3333,17 @@ export const useAppStore = create<AppState>((set, get) => ({
             .getPlaylistTracks(playlist.source, playlist.id)
             .catch(() => null)
       if (fresh) {
-        set({
+        set((s) => ({
           selectedPlaylistTracks: fresh,
           selectedPlaylist: { ...playlist, trackCount: fresh.length },
-          selectedPlaylistLoading: false
-        })
+          selectedPlaylistLoading: false,
+          favoriteKeys: playlist.isFavoritesPlaylist
+            ? new Set([...s.favoriteKeys, favoriteTrackKey(track)])
+            : s.favoriteKeys
+        }))
       }
     }
+    if (playlist.isVinylPlaylist) await get().refreshNativePlaylistsLocal()
     return true
   },
 
@@ -2972,13 +3359,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id).catch(() => null)
       : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id).catch(() => null)
     if (fresh) {
-      set({
+      set((s) => ({
         selectedPlaylistTracks: fresh,
         selectedPlaylist: { ...playlist, trackCount: fresh.length },
-        selectedPlaylistLoading: false
-      })
+        selectedPlaylistLoading: false,
+        favoriteKeys: playlist.isFavoritesPlaylist
+          ? new Set(fresh.map((t) => favoriteTrackKey(t)))
+          : s.favoriteKeys
+      }))
     }
-    await get().refreshPlaylistCaches()
+    if (playlist.isVinylPlaylist) {
+      await get().refreshNativePlaylistsLocal()
+    } else {
+      await get().refreshPlaylistCaches()
+    }
     return true
   },
 
@@ -3007,19 +3401,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const clean = title.trim()
     set({ selectedPlaylist: { ...playlist, title: clean } })
-    await get().refreshPlaylistCaches()
+    if (playlist.isVinylPlaylist) await get().refreshNativePlaylistsLocal()
+    else await get().refreshPlaylistCaches()
     return true
   },
 
   deleteSelectedPlaylist: async (): Promise<boolean> => {
     const playlist = get().selectedPlaylist
     if (!playlist || !window.vinylAPI) return false
+    if (playlist.isFavoritesPlaylist) {
+      get().showToast(__t("Favorites cannot be deleted"))
+      return false
+    }
     const res = await window.vinylAPI.deletePlaylist(playlist)
     if (!res.ok) {
       get().showToast(res.message || __t("Failed to delete playlist"))
       return false
     }
-    await get().refreshPlaylistCaches()
+    if (playlist.isVinylPlaylist) await get().refreshNativePlaylistsLocal()
+    else await get().refreshPlaylistCaches()
     set({ selectedPlaylist: null, selectedPlaylistTracks: [], selectedPlaylistLoading: false })
     get().goToShelf()
     return true
@@ -3035,8 +3435,170 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(__t("Failed to copy playlist"))
       return false
     }
-    await get().refreshPlaylistCaches()
+    await get().refreshNativePlaylistsLocal()
     get().showToast(__tTpl("Playlist copied to Vinyl: {0}", [copy.title]))
+    return true
+  },
+
+  refreshHiddenItems: async () => {
+    if (!window.vinylAPI) return
+    const items = await window.vinylAPI.getHiddenItems().catch(() => [])
+    set({ hiddenItems: items })
+  },
+
+  hideAlbumFromLibrary: async (album: Album) => {
+    if (!window.vinylAPI) return
+    try {
+      const res = await window.vinylAPI.hideAlbum(album)
+      const norm = (v: string) => v.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+      const key = `${norm(album.artist)}::${norm(album.title)}`
+      const sameRelease = (a: Album) =>
+        a.id === album.id && a.source === album.source ? true : `${norm(a.artist)}::${norm(a.title)}` === key
+      set((s) => {
+        const spaces = { ...s.spaces }
+        for (const k of Object.keys(spaces) as LibrarySource[]) {
+          const sp = spaces[k]
+          if (!sp.shelf) continue
+          const visibleAlbums = sp.shelf.visibleAlbums.filter((a) => !sameRelease(a))
+          const hiddenAlbums = sp.shelf.hiddenAlbums.filter((a) => !sameRelease(a))
+          const singles = (sp.shelf.singles ?? []).filter((a) => !sameRelease(a))
+          if (
+            visibleAlbums.length === sp.shelf.visibleAlbums.length &&
+            singles.length === (sp.shelf.singles ?? []).length &&
+            hiddenAlbums.length === sp.shelf.hiddenAlbums.length
+          ) {
+            continue
+          }
+          spaces[k] = {
+            ...sp,
+            shelf: {
+              ...sp.shelf,
+              visibleAlbums,
+              hiddenAlbums,
+              singles,
+              totalCount: visibleAlbums.length + hiddenAlbums.length,
+              maxDefaultCount: visibleAlbums.length + hiddenAlbums.length
+            }
+          }
+        }
+        const closing = Boolean(
+          s.activeView === 'albumDetail' && s.selectedAlbum && sameRelease(s.selectedAlbum)
+        )
+        return {
+          spaces,
+          selectedAlbum: s.selectedAlbum && sameRelease(s.selectedAlbum) ? null : s.selectedAlbum,
+          ...(closing
+            ? { activeView: 'shelf' as ActiveView, viewStack: [], previousView: 'shelf' as ActiveView }
+            : {})
+        }
+      })
+      await get().refreshHiddenItems()
+      get().showToast(__t("Album removed from library"), {
+        label: __t("Undo"),
+        onClick: () => void get().restoreHiddenItem(res.key)
+      })
+    } catch {
+      get().showToast(__t("Failed to remove album from library"))
+    }
+  },
+
+  hidePlaylistFromLibrary: async (playlist: Playlist) => {
+    if (!window.vinylAPI || playlist.isVinylPlaylist) return
+    try {
+      const res = await window.vinylAPI.hidePlaylist(playlist)
+      set((s) => {
+        const spaces = { ...s.spaces }
+        for (const k of Object.keys(spaces) as LibrarySource[]) {
+          const sp = spaces[k]
+          if (!sp.playlists.some((p) => p.source === playlist.source && p.id === playlist.id)) continue
+          spaces[k] = {
+            ...sp,
+            playlists: sp.playlists.filter(
+              (p) => !(p.source === playlist.source && p.id === playlist.id)
+            )
+          }
+        }
+        const closingPlaylist = Boolean(
+          s.activeView === 'playlistDetail' &&
+            s.selectedPlaylist?.source === playlist.source &&
+            s.selectedPlaylist?.id === playlist.id
+        )
+        return {
+          spaces,
+          selectedPlaylist:
+            s.selectedPlaylist?.source === playlist.source && s.selectedPlaylist?.id === playlist.id
+              ? null
+              : s.selectedPlaylist,
+          ...(closingPlaylist
+            ? { activeView: 'shelf' as ActiveView, viewStack: [], previousView: 'shelf' as ActiveView }
+            : {})
+        }
+      })
+      await get().refreshHiddenItems()
+      get().showToast(__t("Playlist hidden from library"), {
+        label: __t("Undo"),
+        onClick: () => void get().restoreHiddenItem(res.key)
+      })
+    } catch {
+      get().showToast(__t("Failed to hide playlist"))
+    }
+  },
+
+  restoreHiddenItem: async (key: string) => {
+    if (!window.vinylAPI) return
+    await window.vinylAPI.restoreHiddenItem(key).catch(() => null)
+    await get().refreshHiddenItems()
+    const st = get()
+    const targets = new Set<LibrarySource>([st.activeSource])
+    for (const src of ['all', 'local', 'yandex', 'youtube', 'spotify', 'soundcloud', 'vk', 'custom'] as LibrarySource[]) {
+      if (st.spaces[src]?.loaded) targets.add(src)
+    }
+    await Promise.all(Array.from(targets).map((src) => get().refreshSource(src)))
+  },
+
+  setSourceEnabled: async (source: MusicSource, enabled: boolean): Promise<boolean> => {
+    if (!window.vinylAPI) return false
+    const st = get()
+    const disabled = new Set<MusicSource>(st.settings.disabledSources ?? [])
+    const profileSources: MusicSource[] = ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk']
+    if (enabled) {
+      if (profileSources.includes(source)) {
+        const slots = await window.vinylAPI.getProfileSlots().catch(() => null)
+        if (slots && slots.used >= slots.max && disabled.has(source) === false) {
+          // already enabled; nothing to do
+        } else if (slots && slots.used >= slots.max) {
+          get().showToast(__t("All 5 online profile slots are already connected"))
+          return false
+        }
+      }
+      disabled.delete(source)
+    } else {
+      disabled.add(source)
+    }
+    await get().updateSettings({ disabledSources: Array.from(disabled) })
+    const after = get()
+    const disabledAfter = new Set<MusicSource>(after.settings.disabledSources ?? [])
+    // Determine a valid fallback if the active space was just disabled.
+    const remaining: MusicSource[] = [
+      ...ALL_ONLINE_SOURCES.filter(
+        (src) => Boolean(after.authStatuses[src]?.loggedIn) && !disabledAfter.has(src)
+      ),
+      ...(after.localFolders.length > 0 && !disabledAfter.has('local') ? (['local'] as MusicSource[]) : [])
+    ]
+    const fallback: LibrarySource =
+      remaining.length >= 2 ? 'all' : remaining[0] ?? 'local'
+    if (!enabled && after.activeSource === source) {
+      await get().updateSettings({ lastSource: fallback })
+      set({ activeSource: fallback, activeView: 'shelf', selectedAlbum: null, selectedPlaylist: null })
+      await get().refreshSource(fallback)
+    } else {
+      const target = after.activeSource === 'all' ? 'all' : enabled ? 'all' : after.activeSource
+      const targets = new Set<LibrarySource>([target])
+      if (after.spaces.all?.loaded) targets.add('all')
+      if (enabled && after.spaces[source]?.loaded) targets.add(source)
+      await Promise.all(Array.from(targets).map((src) => get().refreshSource(src)))
+    }
+    void get().refreshAuthStatuses()
     return true
   },
 
@@ -3046,9 +3608,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   finishOnboarding: async () => {
     const st = get()
+    const disabled = new Set(st.settings.disabledSources ?? [])
     const connected: MusicSource[] = [
-      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(st.authStatuses[src]?.loggedIn)),
-      ...(st.localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(st.authStatuses[src]?.loggedIn) && !disabled.has(src)),
+      ...(st.localFolders.length > 0 && !disabled.has('local') ? (['local'] as MusicSource[]) : [])
     ]
     const target: LibrarySource = connected.length >= 2 ? 'all' : connected[0] ?? 'local'
     await get().updateSettings({

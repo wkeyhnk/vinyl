@@ -119,7 +119,9 @@ export function initAutoUpdater(resolveWindow: () => BrowserWindow | null): void
   })
 
   autoUpdater.on('update-downloaded', (info) => {
-    autoUpdater.autoInstallOnAppQuit = true
+    // Never launch a surprise installer when the listener simply closes the app.
+    // Installation happens only after the explicit "Restart and install" action.
+    autoUpdater.autoInstallOnAppQuit = false
     emit({
       status: 'ready',
       version: info?.version || state.version,
@@ -169,7 +171,8 @@ export function initAutoUpdater(resolveWindow: () => BrowserWindow | null): void
     if (state.status !== 'ready') return false
     setImmediate(() => {
       try {
-        autoUpdater.quitAndInstall(false, true)
+        // Silent NSIS installation in the existing per-user install directory, then relaunch.
+        autoUpdater.quitAndInstall(true, true)
       } catch {
         // ignore
       }

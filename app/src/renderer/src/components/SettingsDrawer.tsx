@@ -2,6 +2,7 @@ import { t as __t, tTpl as __tTpl, setLanguage } from '../i18n'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   AlignHorizontalJustifyCenter,
+  Globe,
   Monitor,
   Moon,
   MoveHorizontal,
@@ -9,6 +10,7 @@ import {
   Play,
   Sparkles,
   Sun,
+  Undo2,
   X
 } from 'lucide-react'
 import type {
@@ -67,7 +69,19 @@ export const SettingsDrawer: React.FC = () => {
   const previewSettings = useAppStore((s) => s.previewSettings)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const replayOnboarding = useAppStore((s) => s.replayOnboarding)
+  const hiddenItems = useAppStore((s) => s.hiddenItems)
+  const refreshHiddenItems = useAppStore((s) => s.refreshHiddenItems)
+  const restoreHiddenItem = useAppStore((s) => s.restoreHiddenItem)
   const showToast = useAppStore((s) => s.showToast)
+
+  const [proxyModeDraft, setProxyModeDraft] = useState(settings.networkProxyMode ?? 'system')
+  const [proxyUrlDraft, setProxyUrlDraft] = useState(settings.networkProxyUrl ?? '')
+  const [proxyBypassDraft, setProxyBypassDraft] = useState(
+    settings.networkProxyBypass ?? 'localhost, 127.0.0.1, ::1'
+  )
+  const [proxyUrlError, setProxyUrlError] = useState<string | null>(null)
+  const [proxyStatus, setProxyStatus] = useState<string | null>(null)
+  const [proxyChecking, setProxyChecking] = useState(false)
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [appInfo, setAppInfo] = useState<{
@@ -106,9 +120,70 @@ export const SettingsDrawer: React.FC = () => {
     if (!show || !window.vinylAPI) return
     void window.vinylAPI.getCacheStats().then(setCacheStats)
     void window.vinylAPI.getAppVersionInfo?.().then(setAppInfo)
+    void refreshHiddenItems()
+    setProxyModeDraft(settings.networkProxyMode ?? 'system')
+    setProxyUrlDraft(settings.networkProxyUrl ?? '')
+    setProxyBypassDraft(settings.networkProxyBypass ?? 'localhost, 127.0.0.1, ::1')
+    setProxyUrlError(null)
+    setProxyStatus(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show])
 
   if (!mounted) return null
+
+  const validateProxyDraft = (): boolean => {
+    const raw = proxyUrlDraft.trim()
+    if (!raw) {
+      setProxyUrlError(__t("Enter a proxy address"))
+      return false
+    }
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`
+    try {
+      const u = new URL(withScheme)
+      if (!['http:', 'https:', 'socks:', 'socks4:', 'socks5:'].includes(u.protocol)) {
+        setProxyUrlError(__t("Unsupported proxy protocol"))
+        return false
+      }
+      if (!u.hostname || (!u.port && u.protocol !== 'https:' && !u.protocol.startsWith('socks'))) {
+        setProxyUrlError(__t("Invalid proxy address"))
+        return false
+      }
+    } catch {
+      setProxyUrlError(__t("Invalid proxy address"))
+      return false
+    }
+    setProxyUrlError(null)
+    return true
+  }
+
+  const saveProxyDraft = async (): Promise<boolean> => {
+    if (!validateProxyDraft()) return false
+    await updateSettings({
+      networkProxyMode: 'manual',
+      networkProxyUrl: proxyUrlDraft.trim(),
+      networkProxyBypass: proxyBypassDraft.trim()
+    })
+    setProxyStatus(null)
+    return true
+  }
+
+  const checkProxy = async () => {
+    if (!window.vinylAPI) return
+    if (proxyModeDraft === 'manual' && !(await saveProxyDraft())) return
+    setProxyChecking(true)
+    try {
+      const res = await window.vinylAPI.getProxyStatus()
+      setProxyStatus(
+        !res.resolved || /^DIRECT$/i.test(res.resolved.trim())
+          ? __t("Direct connection (no proxy)")
+          : __tTpl("Proxy for music.yandex.ru: {0}", [res.resolved.trim()])
+      )
+    } catch {
+      setProxyStatus(__t("Proxy check failed"))
+    } finally {
+      setProxyChecking(false)
+    }
+  }
 
   const handleClearCache = async () => {
     if (!window.vinylAPI) return
@@ -1084,6 +1159,117 @@ export const SettingsDrawer: React.FC = () => {
               onClick={() => void handleClearCache()}
             >
               {__t("Clear cache")}</button>
+          </div>
+        </section>
+
+        {/* Hidden library items */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <h4 className="settings-section-title">{__t("Hidden albums and playlists")}</h4>
+          <div className="settings-sub-meta">
+            {hiddenItems.length === 0
+              ? __t("Nothing is hidden. Removed albums appear here and can be restored.")
+              : __t("Restore anything you removed from the library.")}
+          </div>
+          {hiddenItems.map((item) => (
+            <div className="settings-list-card settings-hidden-item" key={item.key}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {item.title}
+                </div>
+                <div className="settings-sub-meta" style={{ marginTop: 2 }}>
+                  {item.kind === 'album' ? __t("Album") : __t("Playlist")}
+                  {item.artist ? ` · ${item.artist}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="secondary-pill-btn settings-restore-btn"
+                onClick={() => void restoreHiddenItem(item.key)}
+              >
+                <Undo2 size={13} />
+                {__t("Restore")}
+              </button>
+            </div>
+          ))}
+        </section>
+
+        {/* Network proxy */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="settings-section-head">
+            <h4 className="settings-section-title">{__t("Network and proxy")}</h4>
+            <Globe size={15} style={{ opacity: 0.6 }} />
+          </div>
+          <div className="settings-sub-meta">
+            {__t("Used for provider requests, search, covers and audio streams. A manual proxy can help on slow or restricted networks.")}
+          </div>
+          <div className="proxy-mode-grid">
+            {([
+              ['system', __t("System proxy")],
+              ['direct', __t("Direct connection")],
+              ['manual', __t("Manual proxy")]
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={`settings-opt-chip ${proxyModeDraft === mode ? 'active' : ''}`}
+                onClick={() => {
+                  setProxyModeDraft(mode)
+                  setProxyUrlError(null)
+                  setProxyStatus(null)
+                  void updateSettings({ networkProxyMode: mode })
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {proxyModeDraft === 'manual' && (
+            <>
+              <input
+                type="text"
+                className="playlist-create-input proxy-url-input"
+                value={proxyUrlDraft}
+                onChange={(e) => {
+                  setProxyUrlDraft(e.target.value)
+                  if (proxyUrlError) setProxyUrlError(null)
+                }}
+                onBlur={() => void saveProxyDraft()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+                placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:1080"
+                aria-label={__t("Proxy URL")}
+                aria-invalid={Boolean(proxyUrlError)}
+              />
+              {proxyUrlError && (
+                <div className="proxy-error-hint" role="alert">
+                  {proxyUrlError}
+                </div>
+              )}
+              <input
+                type="text"
+                className="playlist-create-input proxy-url-input"
+                value={proxyBypassDraft}
+                onChange={(e) => setProxyBypassDraft(e.target.value)}
+                onBlur={() => {
+                  if (proxyModeDraft === 'manual') void saveProxyDraft()
+                }}
+                placeholder="localhost, 127.0.0.1"
+                aria-label={__t("Proxy bypass list")}
+              />
+            </>
+          )}
+          <div className="proxy-diagnostics-row">
+            <button
+              type="button"
+              className="secondary-pill-btn settings-restore-btn"
+              disabled={proxyChecking}
+              onClick={() => void checkProxy()}
+            >
+              <Globe size={13} />
+              {proxyChecking ? __t("Checking…") : __t("Check connection")}
+            </button>
+            {proxyStatus && <span className="proxy-status-text">{proxyStatus}</span>}
           </div>
         </section>
 

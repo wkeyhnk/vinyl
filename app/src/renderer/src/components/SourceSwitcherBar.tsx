@@ -91,14 +91,18 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
   const activeSource = useAppStore((s) => s.activeSource)
   const authStatuses = useAppStore((s) => s.authStatuses)
   const localFolders = useAppStore((s) => s.localFolders)
+  const disabledSources = useAppStore((s) => s.settings.disabledSources ?? [])
   const openSourceHub = useAppStore((s) => s.openSourceHub)
 
   const isAll = activeSource === 'all'
+  const disabledSet = new Set(disabledSources)
   const meta = isAll ? null : SOURCE_META[activeSource]
   const profile = isAll || activeSource === 'local' ? null : authStatuses[activeSource]?.profile
   const connectedSources: MusicSource[] = [
-    ...ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)),
-    ...(localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+    ...ALL_ONLINE_SOURCES.filter(
+      (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSet.has(src)
+    ),
+    ...(localFolders.length > 0 && !disabledSet.has('local') ? (['local'] as MusicSource[]) : [])
   ]
   const connected = isAll
     ? connectedSources.length > 0

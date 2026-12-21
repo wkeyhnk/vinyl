@@ -50,6 +50,7 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const startCrossAlbumHop = useAppStore((s) => s.startCrossAlbumHop)
   const crossAlbumHop = useAppStore((s) => s.crossAlbumHop)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const favoriteKeys = useAppStore((s) => s.favoriteKeys)
   const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
   const openPlaylistTracksPicker = useAppStore((s) => s.openPlaylistTracksPicker)
@@ -58,6 +59,8 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const renameSelectedPlaylist = useAppStore((s) => s.renameSelectedPlaylist)
   const deleteSelectedPlaylist = useAppStore((s) => s.deleteSelectedPlaylist)
   const copySelectedPlaylistToVinyl = useAppStore((s) => s.copySelectedPlaylistToVinyl)
+  const hideAlbumFromLibrary = useAppStore((s) => s.hideAlbumFromLibrary)
+  const hidePlaylistFromLibrary = useAppStore((s) => s.hidePlaylistFromLibrary)
 
   const sleeveRef = useRef<HTMLDivElement | null>(null)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -120,7 +123,11 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   }, [detailKey])
 
   const isPlaylist = activeView === 'playlistDetail'
-  const title = isPlaylist ? selectedPlaylist?.title ?? '' : selectedAlbum?.title ?? ''
+  const title = isPlaylist
+    ? selectedPlaylist?.isFavoritesPlaylist
+      ? __t("Favorites")
+      : selectedPlaylist?.title ?? ''
+    : selectedAlbum?.title ?? ''
   const subtitle = isPlaylist
     ? selectedPlaylist?.creator || __t("Playlists")
     : selectedAlbum?.artist ?? ''
@@ -247,7 +254,7 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                 >
                   {title}
                 </h1>
-                {playlistEditable && (
+                {playlistEditable && !selectedPlaylist?.isFavoritesPlaylist && (
                   <button
                     type="button"
                     className="playlist-title-tool"
@@ -347,25 +354,47 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                   <Plus size={15} />
                   {__t("Add tracks")}
                 </button>
-                <button
-                  className={`detail-action-pill playlist-delete-pill ${confirmDelete ? 'is-confirming' : ''}`}
-                  onClick={() => setConfirmDelete((v) => !v)}
-                  title={__t("Delete playlist")}
-                >
-                  <Trash2 size={15} />
-                  {__t("Delete")}
-                </button>
+                {!selectedPlaylist.isFavoritesPlaylist && (
+                  <button
+                    className={`detail-action-pill playlist-delete-pill ${confirmDelete ? 'is-confirming' : ''}`}
+                    onClick={() => setConfirmDelete((v) => !v)}
+                    title={__t("Delete playlist")}
+                  >
+                    <Trash2 size={15} />
+                    {__t("Delete")}
+                  </button>
+                )}
               </>
             )}
-            {isPlaylist && selectedPlaylist && playlistReadOnly && (
+            {!isPlaylist && selectedAlbum && (
               <button
-                className="detail-action-pill playlist-copy-pill"
-                onClick={() => void copySelectedPlaylistToVinyl()}
-                title={__t("Save an editable copy as a Vinyl playlist. The original stays unchanged.")}
+                className="detail-action-pill playlist-delete-pill"
+                onClick={() => void hideAlbumFromLibrary(selectedAlbum)}
+                title={__t("Remove album from library")}
               >
-                <Copy size={15} />
-                {__t("Save a copy to Vinyl")}
+                <Trash2 size={15} />
+                {__t("Remove")}
               </button>
+            )}
+            {isPlaylist && selectedPlaylist && playlistReadOnly && (
+              <>
+                <button
+                  className="detail-action-pill playlist-copy-pill"
+                  onClick={() => void copySelectedPlaylistToVinyl()}
+                  title={__t("Save an editable copy as a Vinyl playlist. The original stays unchanged.")}
+                >
+                  <Copy size={15} />
+                  {__t("Save a copy to Vinyl")}
+                </button>
+                <button
+                  className="detail-action-pill playlist-delete-pill"
+                  onClick={() => void hidePlaylistFromLibrary(selectedPlaylist)}
+                  title={__t("Hide playlist from library")}
+                >
+                  <Trash2 size={15} />
+                  {__t("Hide")}
+                </button>
+              </>
             )}
           </div>
 
@@ -438,6 +467,7 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
             <div className="tracklist-scroll">
               {tracks.map((track, idx) => {
                 const active = currentTrack?.id === track.id && currentTrack?.source === track.source
+                const favorite = favoriteKeys.has(`${track.source}::${track.id}`)
                 return (
                   <div
                     key={`${track.id}-${idx}`}
@@ -582,21 +612,21 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                       </button>
                       <button
                         type="button"
-                        className={`detail-track-heart ${track.liked ? 'is-liked' : ''}`}
+                        className={`detail-track-heart ${favorite ? 'is-liked' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation()
                           void toggleLikeTrack(track)
                         }}
                         title={
-                          track.liked
-                            ? __t("Already collected in the account \"I like\" (click to cancel collection)")
-                            : __t("Like and sync favorites to my music account")
+                          favorite
+                            ? __t("Remove from Favorites")
+                            : __t("Add to Favorites")
                         }
                         style={{
-                          color: track.liked ? '#f43f5e' : subTextColor
+                          color: favorite ? '#f43f5e' : subTextColor
                         }}
                       >
-                        <Heart size={14} fill={track.liked ? 'currentColor' : 'none'} />
+                        <Heart size={14} fill={favorite ? 'currentColor' : 'none'} />
                       </button>
                     </div>
 

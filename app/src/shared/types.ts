@@ -232,6 +232,8 @@ export interface Playlist {
   canEdit?: boolean
   /** Independent playlist owned by Vinyl and stored locally (accepts tracks from every source). */
   isVinylPlaylist?: boolean
+  /** Built-in Vinyl Favorites playlist: cannot be renamed or deleted. */
+  isFavoritesPlaylist?: boolean
   /** `source` is only a placeholder for Vinyl-owned playlists; never call the provider for them. */
   origin?: 'vinyl' | 'provider'
   tracks?: Track[]
@@ -424,7 +426,28 @@ export interface LastPlaybackSession {
 
 export type LibraryMenuAction = 'settings' | 'search' | 'import'
 
+export type NetworkProxyMode = 'system' | 'direct' | 'manual'
+
+export interface HiddenLibraryItem {
+  key: string
+  kind: 'album' | 'playlist'
+  title: string
+  artist?: string
+  coverUrl?: string
+  source?: MusicSource
+  itemId?: string
+  createdAt: number
+}
+
 export interface AppSettings {
+  /** Sources disabled by the listener. Tokens and local files stay intact. */
+  disabledSources?: MusicSource[]
+  /** One-time migration flag for disabling anonymous YouTube by default. */
+  sourceEnableMigrationDone?: boolean
+  /** Network proxy for providers and media requests. */
+  networkProxyMode?: NetworkProxyMode
+  networkProxyUrl?: string
+  networkProxyBypass?: string
   lastSource?: LibrarySource
   audioQuality: AudioQuality
   vinylMaterial: VinylMaterial
@@ -615,6 +638,11 @@ export const DEFAULT_DESKTOP_LYRICS: DesktopLyricsSettings = {
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  disabledSources: [],
+  sourceEnableMigrationDone: false,
+  networkProxyMode: 'system',
+  networkProxyUrl: '',
+  networkProxyBypass: 'localhost, 127.0.0.1, ::1',
   audioQuality: 'lossless',
   vinylMaterial: 'tinted',
   deckStyle: 'none',

@@ -113,6 +113,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const seekTo = useAppStore((s) => s.seekTo)
   const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const favoriteKeys = useAppStore((s) => s.favoriteKeys)
   const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
   const setShowQueueDrawer = useAppStore((s) => s.setShowQueueDrawer)
 
@@ -248,13 +249,24 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         {/* Floating Upper Mini Action Pill: Heart | Add to Playlist | Unified Mode (Shuffle/Repeat) */}
         <div className={`player-upper-pill ${isExpanded ? 'visible' : ''}`}>
           <button
-            className={`upper-pill-btn ${currentTrack?.liked ? 'liked' : ''}`}
+            className={`upper-pill-btn ${currentTrack && favoriteKeys.has(`${currentTrack.source}::${currentTrack.id}`) ? 'liked' : ''}`}
             onClick={() => {
               if (currentTrack) void toggleLikeTrack(currentTrack)
             }}
-            title={currentTrack?.liked ? __t("Liked") : __t("Like")}
+            title={
+              currentTrack && favoriteKeys.has(`${currentTrack.source}::${currentTrack.id}`)
+                ? __t("Remove from Favorites")
+                : __t("Add to Favorites")
+            }
           >
-            <Heart size={15} fill={currentTrack?.liked ? 'currentColor' : 'none'} />
+            <Heart
+              size={15}
+              fill={
+                currentTrack && favoriteKeys.has(`${currentTrack.source}::${currentTrack.id}`)
+                  ? 'currentColor'
+                  : 'none'
+              }
+            />
           </button>
 
           <button

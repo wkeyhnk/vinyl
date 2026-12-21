@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js'
 import {
@@ -6,6 +6,7 @@ import {
   DEFAULT_AUDIO_DSP,
   DEFAULT_DESKTOP_LYRICS,
   type AppSettings,
+  type HiddenLibraryItem,
   type LocalFolderInfo,
   type MusicSource,
   type Playlist,
@@ -15,6 +16,7 @@ import {
 } from '../../shared/types'
 
 let sqlJsPromise: Promise<SqlJsStatic> | null = null
+export const FAVORITES_PLAYLIST_ID = 'vinyl-favorites'
 
 function locateSqlWasm(customWasmPath?: string): string | undefined {
   if (customWasmPath && existsSync(customWasmPath)) return customWasmPath
@@ -79,14 +81,33 @@ export class VinylDatabase {
   async init(): Promise<void> {
     const SQL = await getSqlJs(this.wasmPath)
     mkdirSync(dirname(this.dbPath), { recursive: true })
-    if (existsSync(this.dbPath)) {
-      const buf = readFileSync(this.dbPath)
-      this.db = new SQL.Database(buf)
-    } else {
-      this.db = new SQL.Database()
-    }
+    this.db = this.openDatabaseWithRecovery(SQL)
     this.migrate()
+    this.ensureFavoritesPlaylist()
     this.flushSync()
+  }
+
+  ensureFavoritesPlaylist(): void {
+    const now = Date.now()
+    this.db.run(
+      `INSERT OR IGNORE INTO vinyl_playlists (id, title, created_at, updated_at) VALUES ('vinyl-favorites', ?, ?, ?)`,
+      ['Favorites', now, now]
+    )
+  }
+
+  private openDatabaseWithRecovery(SQL: SqlJsStatic): Database {
+    const candidates = [this.dbPath, `${this.dbPath}.bak`]
+    for (const candidate of candidates) {
+      if (!existsSync(candidate)) continue
+      try {
+        const buf = readFileSync(candidate)
+        if (buf.length === 0) continue
+        return new SQL.Database(buf)
+      } catch {
+        // Try the next recovery copy.
+      }
+    }
+    return new SQL.Database()
   }
 
   private migrate(): void {
@@ -188,6 +209,17 @@ export class VinylDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_vinyl_playlist_tracks_playlist
         ON vinyl_playlist_tracks(playlist_id, position);
+
+      CREATE TABLE IF NOT EXISTS hidden_library_items (
+        key TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT,
+        cover_url TEXT,
+        source TEXT,
+        item_id TEXT,
+        created_at INTEGER NOT NULL
+      );
     `)
   }
 
@@ -200,6 +232,12 @@ export class VinylDatabase {
     }, 300)
   }
 
+  /** Durable synchronous write used for user-visible library/playlist edits. */
+  private persistNow(): void {
+    this.dirty = true
+    this.flushSync()
+  }
+
   flushSync(): void {
     if (!this.db) return
     if (this.persistTimer) {
@@ -207,10 +245,37 @@ export class VinylDatabase {
       this.persistTimer = null
     }
     mkdirSync(dirname(this.dbPath), { recursive: true })
-    const data = this.db.export()
+    const data = Buffer.from(this.db.export())
     const tmpPath = `${this.dbPath}.tmp`
-    writeFileSync(tmpPath, Buffer.from(data))
-    renameSync(tmpPath, this.dbPath)
+    writeFileSync(tmpPath, data)
+    try {
+      if (existsSync(this.dbPath)) {
+        try {
+          copyFileSync(this.dbPath, `${this.dbPath}.bak`)
+        } catch {
+          // Backup is best-effort; the primary write still proceeds.
+        }
+      }
+      try {
+        renameSync(tmpPath, this.dbPath)
+      } catch {
+        // Windows antivirus/indexers can briefly lock the database file. Fall back to
+        // copying the fully written temp file over the target before deleting it.
+        copyFileSync(tmpPath, this.dbPath)
+        try {
+          unlinkSync(tmpPath)
+        } catch {
+          // ignore
+        }
+      }
+    } catch (err) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath)
+      } catch {
+        // ignore
+      }
+      throw err
+    }
     this.dirty = false
   }
 
@@ -621,8 +686,9 @@ export class VinylDatabase {
         source: 'local',
         origin: 'vinyl',
         isVinylPlaylist: true,
+        isFavoritesPlaylist: id === FAVORITES_PLAYLIST_ID,
         canEdit: true,
-        title: String(row.title),
+        title: id === FAVORITES_PLAYLIST_ID ? 'Favorites' : String(row.title),
         creator: 'Vinyl',
         coverUrl,
         trackCount: count,
@@ -630,6 +696,11 @@ export class VinylDatabase {
       })
     }
     stmt.free()
+    out.sort((a, b) => {
+      if (a.isFavoritesPlaylist) return -1
+      if (b.isFavoritesPlaylist) return 1
+      return 0
+    })
     return out
   }
 
@@ -646,7 +717,7 @@ export class VinylDatabase {
       now,
       now
     ])
-    this.schedulePersist()
+    this.persistNow()
     return {
       id,
       source: 'local',
@@ -661,17 +732,19 @@ export class VinylDatabase {
   }
 
   renameVinylPlaylist(id: string, title: string): Playlist | null {
+    if (id === FAVORITES_PLAYLIST_ID) return this.getVinylPlaylist(id)
     const clean = title.trim().slice(0, 120)
     if (!clean) return null
     this.db.run('UPDATE vinyl_playlists SET title = ?, updated_at = ? WHERE id = ?', [clean, Date.now(), id])
-    this.schedulePersist()
+    this.persistNow()
     return this.getVinylPlaylist(id)
   }
 
   deleteVinylPlaylist(id: string): void {
+    if (id === FAVORITES_PLAYLIST_ID) return
     this.db.run('DELETE FROM vinyl_playlist_tracks WHERE playlist_id = ?', [id])
     this.db.run('DELETE FROM vinyl_playlists WHERE id = ?', [id])
-    this.schedulePersist()
+    this.persistNow()
   }
 
   getVinylPlaylistTracks(id: string): Track[] {
@@ -714,7 +787,7 @@ export class VinylDatabase {
       [playlistId, pos, track.source, track.id, JSON.stringify(track)]
     )
     this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
-    this.schedulePersist()
+    this.persistNow()
     return { ok: true, playlist: this.getVinylPlaylist(playlistId) }
   }
 
@@ -726,7 +799,7 @@ export class VinylDatabase {
     ])
     this.rewriteVinylTrackPositions(playlistId)
     this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
-    this.schedulePersist()
+    this.persistNow()
     return this.getVinylPlaylist(playlistId)
   }
 
@@ -739,7 +812,7 @@ export class VinylDatabase {
     rows.splice(target, 0, moved)
     this.writeVinylPlaylistRows(playlistId, rows)
     this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
-    this.schedulePersist()
+    this.persistNow()
     return true
   }
 
@@ -777,6 +850,59 @@ export class VinylDatabase {
   private rewriteVinylTrackPositions(playlistId: string): void {
     const rows = this.getVinylPlaylistRows(playlistId)
     this.writeVinylPlaylistRows(playlistId, rows)
+  }
+
+  // ---- Hidden library items (albums/playlists removed from shelves) ----
+
+  listHiddenLibraryItems(): HiddenLibraryItem[] {
+    const stmt = this.db.prepare('SELECT * FROM hidden_library_items ORDER BY created_at DESC')
+    const out: HiddenLibraryItem[] = []
+    while (stmt.step()) {
+      const r = stmt.getAsObject()
+      out.push({
+        key: String(r.key),
+        kind: String(r.kind) === 'playlist' ? 'playlist' : 'album',
+        title: String(r.title),
+        artist: r.artist != null ? String(r.artist) : undefined,
+        coverUrl: r.cover_url != null ? String(r.cover_url) : undefined,
+        source: r.source != null ? (String(r.source) as MusicSource) : undefined,
+        itemId: r.item_id != null ? String(r.item_id) : undefined,
+        createdAt: Number(r.created_at ?? 0)
+      })
+    }
+    stmt.free()
+    return out
+  }
+
+  getHiddenLibraryKeys(): Set<string> {
+    return new Set(this.listHiddenLibraryItems().map((i) => i.key))
+  }
+
+  hideLibraryItem(item: HiddenLibraryItem): void {
+    this.db.run(
+      `INSERT INTO hidden_library_items (key, kind, title, artist, cover_url, source, item_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         kind = excluded.kind, title = excluded.title, artist = excluded.artist,
+         cover_url = excluded.cover_url, source = excluded.source, item_id = excluded.item_id,
+         created_at = excluded.created_at`,
+      [
+        item.key,
+        item.kind,
+        item.title,
+        item.artist ?? null,
+        item.coverUrl ?? null,
+        item.source ?? null,
+        item.itemId ?? null,
+        item.createdAt || Date.now()
+      ]
+    )
+    this.persistNow()
+  }
+
+  unhideLibraryItem(key: string): void {
+    this.db.run('DELETE FROM hidden_library_items WHERE key = ?', [key])
+    this.persistNow()
   }
 
   // ---- Settings ----

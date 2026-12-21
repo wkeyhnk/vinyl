@@ -3,12 +3,15 @@ import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import type {
   Album,
+  AlbumShelfResult,
   AppSettings,
+  ArtistDetail,
   AudioQuality,
   CustomSourceConfig,
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   ExploreFeed,
+  HiddenLibraryItem,
   LibrarySource,
   LyricResult,
   MusicSource,
@@ -19,7 +22,14 @@ import type {
   Track,
   TrackNoteColor
 } from '../shared/types'
+import { applyNetworkProxy, inspectNetworkProxy } from './networkProxy'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
+import {
+  albumHiddenKey,
+  filterHiddenAlbums,
+  filterHiddenPlaylists,
+  playlistHiddenKey
+} from './domain/hiddenLibrary'
 import {
   buildUnifiedShelf,
   mergeAlbums,
@@ -32,6 +42,9 @@ import type { ProviderRegistry } from './providers/registry'
 import type { VinylDatabase } from './storage/database'
 import { DiskCache } from './storage/diskCache'
 import type { RemotePlayerCommand, WindowManager } from './windowManager'
+
+const ARTIST_CACHE_TTL = 5 * 60 * 1000
+const artistDetailCache = new Map<string, { at: number; detail: ArtistDetail }>()
 
 export function registerIpcHandlers(deps: {
   db: VinylDatabase
@@ -225,12 +238,13 @@ export function registerIpcHandlers(deps: {
   })
 
   // ---- Multi-Source Library & Playback ----
-  const isOnlineProfileSource = (source: MusicSource): boolean =>
-    source === 'yandex' || source === 'youtube' || source === 'spotify' || source === 'soundcloud' || source === 'vk'
+  const getDisabledSources = (): Set<MusicSource> => new Set(db.getSettings().disabledSources ?? [])
 
   const getConnectedSources = async (): Promise<MusicSource[]> => {
+    const disabled = getDisabledSources()
     const connected: MusicSource[] = []
     for (const src of ['yandex', 'vk', 'soundcloud', 'youtube', 'spotify', 'custom'] as const) {
+      if (disabled.has(src)) continue
       try {
         const st = await registry.getOnline(src).getAuthStatus()
         if (st.loggedIn) connected.push(src)
@@ -238,13 +252,15 @@ export function registerIpcHandlers(deps: {
         // ignore a broken source; the rest stay available
       }
     }
-    if (db.getLocalFolders().length > 0) connected.push('local')
+    if (!disabled.has('local') && db.getLocalFolders().length > 0) connected.push('local')
     return connected
   }
 
   const getProfileSlotCount = async (): Promise<number> => {
+    const disabled = getDisabledSources()
     let count = 0
     for (const src of ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk'] as const) {
+      if (disabled.has(src)) continue
       try {
         if ((await registry.getOnline(src).getAuthStatus()).loggedIn) count += 1
       } catch {
@@ -254,6 +270,60 @@ export function registerIpcHandlers(deps: {
     return count
   }
 
+  const getHiddenKeys = (): Set<string> => db.getHiddenLibraryKeys()
+  const getHiddenAlbumIds = (): Set<string> => {
+    const ids = new Set<string>()
+    for (const item of db.listHiddenLibraryItems()) {
+      if (item.kind === 'album' && item.source && item.itemId) ids.add(`${item.source}::${item.itemId}`)
+    }
+    return ids
+  }
+  const isTrackHiddenByAlbum = (
+    track: Track,
+    hiddenKeys: Set<string>,
+    hiddenAlbumIds: Set<string>
+  ): boolean =>
+    hiddenKeys.has(albumHiddenKey({ title: track.albumTitle, artist: track.artist })) ||
+    hiddenAlbumIds.has(`${track.source}::${track.albumId}`)
+
+  const filterShelfForHidden = (shelf: AlbumShelfResult, hiddenKeys: Set<string>) => {
+    const visibleAlbums = filterHiddenAlbums(shelf.visibleAlbums, hiddenKeys)
+    const hiddenAlbums = filterHiddenAlbums(shelf.hiddenAlbums, hiddenKeys)
+    const singles = filterHiddenAlbums(shelf.singles ?? [], hiddenKeys)
+    return {
+      ...shelf,
+      visibleAlbums,
+      hiddenAlbums,
+      singles,
+      totalCount: visibleAlbums.length + hiddenAlbums.length,
+      maxDefaultCount: visibleAlbums.length + hiddenAlbums.length
+    }
+  }
+
+  const emptyShelf = (source: LibrarySource) => ({
+    source,
+    visibleAlbums: [],
+    hiddenAlbums: [],
+    singles: [],
+    totalCount: 0,
+    maxDefaultCount: 0
+  })
+
+  const readProviderPlaylists = async (src: MusicSource): Promise<Playlist[]> => {
+    const cacheKey = `provider-playlists:v1:${src}`
+    const cached = db.getJsonCache<Playlist[]>(cacheKey)?.value ?? []
+    try {
+      const fresh = await registry.get(src).getPlaylists()
+      if (fresh.length > 0) {
+        db.setJsonCache(cacheKey, fresh)
+        return fresh
+      }
+      return cached.length > 0 ? cached : fresh
+    } catch {
+      return cached.map((p) => ({ ...p, extra: { ...(p.extra ?? {}), stale: '1' } }))
+    }
+  }
+
   ipcMain.handle('library:getProfileSlots', async () => ({
     used: await getProfileSlotCount(),
     max: 5,
@@ -261,7 +331,13 @@ export function registerIpcHandlers(deps: {
   }))
 
   ipcMain.handle('library:getAlbumShelf', async (_e, source: LibrarySource) => {
-    if (source !== 'all') return registry.get(source).getAlbumShelf()
+    const hiddenKeys = getHiddenKeys()
+    const disabled = getDisabledSources()
+    if (source !== 'all') {
+      if (disabled.has(source)) return emptyShelf(source)
+      const shelf = await registry.get(source).getAlbumShelf()
+      return filterShelfForHidden(shelf, hiddenKeys)
+    }
     const connected = await getConnectedSources()
     const settled = await Promise.allSettled(
       connected.map(async (src) => ({ source: src, shelf: await registry.get(src).getAlbumShelf() }))
@@ -276,28 +352,60 @@ export function registerIpcHandlers(deps: {
       })
     }
     const merged = mergeAlbums(groups)
-    return buildUnifiedShelf(merged, 'all')
+    return filterShelfForHidden(buildUnifiedShelf(merged, 'all'), hiddenKeys)
   })
 
   ipcMain.handle('library:getPlaylists', async (_e, source: LibrarySource) => {
+    const hiddenKeys = getHiddenKeys()
+    const disabled = getDisabledSources()
     const native = db.listVinylPlaylists()
     if (source === 'all') {
       const connected = await getConnectedSources()
-      const settled = await Promise.allSettled(
-        connected
-          .filter((src): src is Exclude<MusicSource, 'local'> => src !== 'local')
-          .map((src) => registry.get(src).getPlaylists())
+      const providerLists = await Promise.all(
+        connected.map(async (src) => {
+          if (src === 'local') {
+            try {
+              return await registry.get(src).getPlaylists()
+            } catch {
+              return []
+            }
+          }
+          return readProviderPlaylists(src)
+        })
       )
-      const providerLists = settled
-        .filter((r): r is PromiseFulfilledResult<Playlist[]> => r.status === 'fulfilled')
-        .map((r) => r.value)
-      return mergePlaylists([native, ...providerLists])
+      return filterHiddenPlaylists(mergePlaylists([native, ...providerLists]), hiddenKeys)
     }
-    const providerLists = await registry.get(source).getPlaylists()
-    return mergePlaylists([native, providerLists])
+    if (disabled.has(source)) {
+      return filterHiddenPlaylists(native, hiddenKeys)
+    }
+    let providerLists: Playlist[] = []
+    if (source === 'local') {
+      try {
+        providerLists = await registry.get(source).getPlaylists()
+      } catch {
+        providerLists = []
+      }
+    } else {
+      providerLists = await readProviderPlaylists(source)
+    }
+    return filterHiddenPlaylists(mergePlaylists([native, providerLists]), hiddenKeys)
   })
 
   ipcMain.handle('library:getExploreFeed', async (_e, source: LibrarySource, refreshSeed?: number) => {
+    const hiddenKeys = getHiddenKeys()
+    const hiddenAlbumIds = getHiddenAlbumIds()
+    const cleanFeed = (feed: ExploreFeed): ExploreFeed => {
+      const cleanTracks = (tracks: Track[]) =>
+        tracks.filter((t) => !isTrackHiddenByAlbum(t, hiddenKeys, hiddenAlbumIds))
+      return {
+        ...feed,
+        guessYouLike: cleanTracks(feed.guessYouLike ?? []),
+        daily30: cleanTracks(feed.daily30 ?? []),
+        top30Days: cleanTracks(feed.top30Days ?? []),
+        similarTracks: cleanTracks(feed.similarTracks ?? []),
+        similarPlaylists: filterHiddenPlaylists(feed.similarPlaylists ?? [], hiddenKeys)
+      }
+    }
     if (source === 'all') {
       const connected = await getConnectedSources()
       const settled = await Promise.allSettled(
@@ -310,7 +418,7 @@ export function registerIpcHandlers(deps: {
           (r): r is PromiseFulfilledResult<ExploreFeed | undefined> =>
             r.status === 'fulfilled' && Boolean(r.value)
         )
-        .map((r) => r.value as ExploreFeed)
+        .map((r) => cleanFeed(r.value as ExploreFeed))
       const tracks = mergeTracks(
         feeds.map((f) => ({ source: f.source as MusicSource, tracks: [...f.guessYouLike, ...f.daily30] }))
       )
@@ -323,7 +431,10 @@ export function registerIpcHandlers(deps: {
         daily30: tracks.slice(0, 30),
         top30Days: [],
         similarTracks: tracks.slice(0, 12),
-        similarPlaylists: mergePlaylists(feeds.map((f) => f.similarPlaylists ?? [])),
+        similarPlaylists: filterHiddenPlaylists(
+          mergePlaylists(feeds.map((f) => f.similarPlaylists ?? [])),
+          hiddenKeys
+        ),
         tasteProfile: {
           topArtists: [],
           topGenres: [],
@@ -332,9 +443,22 @@ export function registerIpcHandlers(deps: {
         }
       } satisfies ExploreFeed
     }
+    if (getDisabledSources().has(source)) {
+      return {
+        source,
+        generatedAt: Date.now(),
+        dateLabel: new Date().toISOString().slice(0, 10),
+        guessYouLike: [],
+        daily30: [],
+        top30Days: [],
+        similarTracks: [],
+        similarPlaylists: [],
+        tasteProfile: { topArtists: [], topGenres: [], similarArtists: [], summary: '' }
+      } satisfies ExploreFeed
+    }
     const provider = registry.get(source)
     if (provider.getExploreFeed) {
-      return provider.getExploreFeed(refreshSeed)
+      return cleanFeed(await provider.getExploreFeed(refreshSeed))
     }
     return {
       source,
@@ -352,6 +476,7 @@ export function registerIpcHandlers(deps: {
     'library:getGuessYouLikeBatch',
     async (_e, source: LibrarySource, excludeSongIds: string[] = []) => {
       if (source === 'all') return []
+      if (getDisabledSources().has(source)) return []
       const provider = registry.get(source)
       if (provider.getGuessYouLikeBatch) {
         return provider.getGuessYouLikeBatch(excludeSongIds)
@@ -373,8 +498,85 @@ export function registerIpcHandlers(deps: {
       return registry.get(source).getArtistDetail(artistName, hintId)
     }
   )
+  ipcMain.handle(
+    'library:getArtistDetailUnified',
+    async (_e, source: MusicSource, artistName: string, hintId?: string) => {
+      const clean = artistName.trim()
+      if (!clean) return null
+      const hiddenKeys = getHiddenKeys()
+      const hiddenAlbumIds = getHiddenAlbumIds()
+      const filterDetail = (d: ArtistDetail): ArtistDetail => ({
+        ...d,
+        hotTracks: d.hotTracks.filter((t) => !isTrackHiddenByAlbum(t, hiddenKeys, hiddenAlbumIds)),
+        albums: filterHiddenAlbums(d.albums, hiddenKeys)
+      })
+      const cacheKey = `${source}::${clean.toLowerCase()}::${hintId ?? ''}`
+      const cached = artistDetailCache.get(cacheKey)
+      if (cached && Date.now() - cached.at < ARTIST_CACHE_TTL) {
+        return filterDetail(cached.detail)
+      }
+      const disabled = getDisabledSources()
+      const connected = await getConnectedSources()
+      const sources = Array.from(new Set<MusicSource>([source, ...connected])).filter(
+        (src) => !disabled.has(src)
+      )
+      const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T | null> =>
+        Promise.race([
+          promise.catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
+        ])
+      const settled = await Promise.allSettled(
+        sources.map((src) =>
+          withTimeout(
+            registry.get(src).getArtistDetail(clean, src === source ? hintId : undefined),
+            8000
+          )
+        )
+      )
+      const details = settled
+        .filter((r) => r.status === 'fulfilled' && Boolean(r.value))
+        .map((r) => (r as PromiseFulfilledResult<any>).value)
+      if (details.length === 0) return null
+      const mergedTracks = mergeTracks(
+        details.map((d) => ({ source: d.source as MusicSource, tracks: (d.hotTracks ?? []) as Track[] }))
+      )
+      const mergedAlbums = mergeAlbums(
+        details.map((d) => ({ source: d.source as MusicSource, albums: (d.albums ?? []) as Album[] }))
+      )
+      const primary = details.find((d) => d.source === source) ?? details[0]
+      const withAvatar = details.find((d) => d.avatarUrl)
+      const bio = details.map((d) => String(d.bio ?? '').trim()).filter(Boolean).sort((a, b) => b.length - a.length)[0] ?? ''
+      const rawDetail: ArtistDetail = {
+        id: String(primary.id ?? clean),
+        source: primary.source as MusicSource,
+        name: String(primary.name ?? clean),
+        avatarUrl: withAvatar?.avatarUrl,
+        bio,
+        hotTracks: mergedTracks,
+        albums: mergedAlbums
+      }
+      if (mergedTracks.length > 0 || mergedAlbums.length > 0) {
+        if (artistDetailCache.size > 80) artistDetailCache.clear()
+        artistDetailCache.set(cacheKey, { at: Date.now(), detail: rawDetail })
+      }
+      return filterDetail(rawDetail)
+    }
+  )
   ipcMain.handle('library:search', async (_e, source: LibrarySource, keyword: string): Promise<SearchResult> => {
-    if (source !== 'all') return registry.get(source).search(keyword)
+    const hiddenKeys = getHiddenKeys()
+    const hiddenAlbumIds = getHiddenAlbumIds()
+    const cleanResult = (res: SearchResult): SearchResult => ({
+      ...res,
+      albums: filterHiddenAlbums(res.albums, hiddenKeys),
+      tracks: res.tracks.filter((t) => !isTrackHiddenByAlbum(t, hiddenKeys, hiddenAlbumIds)),
+      playlists: filterHiddenPlaylists(res.playlists ?? [], hiddenKeys)
+    })
+    if (source !== 'all') {
+      if (getDisabledSources().has(source)) {
+        return { source, keyword, tracks: [], albums: [], playlists: [] }
+      }
+      return cleanResult(await registry.get(source).search(keyword))
+    }
     const connected = await getConnectedSources()
     const settled = await Promise.allSettled(
       connected.map(async (src) => ({
@@ -387,7 +589,7 @@ export function registerIpcHandlers(deps: {
       if (item.status === 'fulfilled') results.push(item.value)
       else results.push({ source: connected[idx], result: null })
     })
-    const merged = mergeSearchResults(results, keyword)
+    const merged = cleanResult(mergeSearchResults(results, keyword))
     const q = keyword.trim().toLowerCase()
     const nativeMatches = db
       .listVinylPlaylists()
@@ -395,6 +597,44 @@ export function registerIpcHandlers(deps: {
       .map((p) => ({ ...p, origin: 'vinyl' as const }))
     merged.playlists = [...nativeMatches, ...(merged.playlists ?? [])]
     return merged
+  })
+
+  // ---- Hidden library items ----
+  ipcMain.handle('library:getHiddenItems', () => db.listHiddenLibraryItems())
+  ipcMain.handle('library:hideAlbum', (_e, album: Album) => {
+    const key = albumHiddenKey(album)
+    const item: HiddenLibraryItem = {
+      key,
+      kind: 'album',
+      title: album.title,
+      artist: album.artist,
+      coverUrl: album.coverUrl,
+      source: album.source,
+      itemId: album.id,
+      createdAt: Date.now()
+    }
+    db.hideLibraryItem(item)
+    return { ok: true, key }
+  })
+  ipcMain.handle('library:hidePlaylist', (_e, playlist: Playlist) => {
+    if (playlist.isVinylPlaylist || playlist.isFavoritesPlaylist) return { ok: false, key: '' }
+    const key = playlistHiddenKey(playlist.source, playlist.id)
+    const item: HiddenLibraryItem = {
+      key,
+      kind: 'playlist',
+      title: playlist.title,
+      artist: playlist.creator,
+      coverUrl: playlist.coverUrl,
+      source: playlist.source,
+      itemId: playlist.id,
+      createdAt: Date.now()
+    }
+    db.hideLibraryItem(item)
+    return { ok: true, key }
+  })
+  ipcMain.handle('library:restoreHiddenItem', (_e, key: string) => {
+    db.unhideLibraryItem(key)
+    return { ok: true }
   })
 
   // ---- Vinyl-owned cross-source playlists ----
@@ -852,11 +1092,20 @@ export function registerIpcHandlers(deps: {
 
   // ---- Settings & Cache ----
   ipcMain.handle('settings:get', () => db.getSettings())
+  ipcMain.handle('network:proxyStatus', () => inspectNetworkProxy(db.getSettings()))
+
   ipcMain.handle('settings:save', (_e, partial: Partial<AppSettings>) => {
     const saved = db.saveSettings(partial)
     if (partial.appLanguage !== undefined) {
       setMainLanguage(saved.appLanguage)
       windowManager.onLanguageChanged()
+    }
+    if (
+      partial.networkProxyMode !== undefined ||
+      partial.networkProxyUrl !== undefined ||
+      partial.networkProxyBypass !== undefined
+    ) {
+      void applyNetworkProxy(saved)
     }
     windowManager.applySettings(saved)
     return saved

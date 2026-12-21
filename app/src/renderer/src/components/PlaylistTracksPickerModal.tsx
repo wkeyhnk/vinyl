@@ -172,7 +172,7 @@ export const PlaylistTracksPickerModal: React.FC = () => {
               <span className="playlist-tracks-kicker">
                 {target.isVinylPlaylist ? __t("Vinyl playlist") : __tTpl("Edit on {0}", [target.source])}
               </span>
-              <strong>{target.title}</strong>
+              <strong>{target.isFavoritesPlaylist ? __t("Favorites") : target.title}</strong>
               <span className="playlist-tracks-count">
                 {selectedPlaylistTracks.length} {__t("tracks")}
               </span>

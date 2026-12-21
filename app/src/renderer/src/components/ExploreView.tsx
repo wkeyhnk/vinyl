@@ -40,6 +40,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
   const playTrackList = useAppStore((s) => s.playTrackList)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const favoriteKeys = useAppStore((s) => s.favoriteKeys)
   const openArtist = useAppStore((s) => s.openArtist)
   const openAlbum = useAppStore((s) => s.openAlbum)
 
@@ -324,14 +325,21 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
         <span className="explore-track-dur">{formatSec(t.duration)}</span>
         <button
           type="button"
-          className={`explore-heart-btn ${t.liked ? 'is-liked' : ''}`}
+          className={`explore-heart-btn ${favoriteKeys.has(`${t.source}::${t.id}`) ? 'is-liked' : ''}`}
           onClick={(e) => {
             e.stopPropagation()
             void toggleLikeTrack(t)
           }}
-          title={t.liked ? __t("Unlike") : __t("Like and sync to account")}
+          title={
+            favoriteKeys.has(`${t.source}::${t.id}`)
+              ? __t("Remove from Favorites")
+              : __t("Add to Favorites")
+          }
         >
-          <Heart size={14} fill={t.liked ? 'currentColor' : 'none'} />
+          <Heart
+            size={14}
+            fill={favoriteKeys.has(`${t.source}::${t.id}`) ? 'currentColor' : 'none'}
+          />
         </button>
       </div>
     )

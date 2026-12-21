@@ -13,6 +13,7 @@ export interface AudioEngineCallbacks {
   onTimeUpdate: (currentTime: number, duration: number) => void
   onEnded: () => void
   onPlayStateChange: (playing: boolean) => void
+  onBufferingChange?: (buffering: boolean) => void
   onError: (message: string) => void
   onRemotePlay?: () => void
   onRemotePause?: () => void
@@ -180,7 +181,8 @@ export class VinylAudioEngine {
 
     audio.addEventListener('play', () => {
       if (this.clipSuppressed || this.activeDeckIdx !== index) return
-      this.callbacks.onPlayStateChange(true)
+      // `play` fires as soon as playback is requested, sometimes before any audio
+      // arrives. isPlaying is promoted to true only on the real `playing` event.
       this.syncCrackleState()
       this.updateMediaSessionPlaybackState('playing')
       this.updateMediaSessionPositionState(true)
@@ -188,8 +190,21 @@ export class VinylAudioEngine {
 
     audio.addEventListener('playing', () => {
       if (this.clipSuppressed || this.activeDeckIdx !== index) return
+      this.callbacks.onBufferingChange?.(false)
+      this.callbacks.onPlayStateChange(true)
+      this.syncCrackleState()
       this.updateMediaSessionPlaybackState('playing')
       this.updateMediaSessionPositionState(true)
+    })
+
+    audio.addEventListener('waiting', () => {
+      if (this.clipSuppressed || this.activeDeckIdx !== index || audio.paused) return
+      this.callbacks.onBufferingChange?.(true)
+    })
+
+    audio.addEventListener('stalled', () => {
+      if (this.clipSuppressed || this.activeDeckIdx !== index || audio.paused) return
+      this.callbacks.onBufferingChange?.(true)
     })
 
     audio.addEventListener('pause', () => {

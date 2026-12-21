@@ -11,6 +11,7 @@ import {
   Headphones,
   Languages,
   Layers,
+  Loader2,
   Moon,
   Plus,
   RefreshCw,
@@ -181,6 +182,9 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const playbackOriginTab = useAppStore((s) => s.playbackOriginTab)
   const shuffle = useAppStore((s) => s.shuffle)
   const isPlaying = useAppStore((s) => s.isPlaying)
+  const playbackStatus = useAppStore((s) => s.playbackStatus)
+  const playbackError = useAppStore((s) => s.playbackError)
+  const retryCurrentTrack = useAppStore((s) => s.retryCurrentTrack)
   const currentTime = useAppStore((s) => s.currentTime)
   const duration = useAppStore((s) => s.duration)
   const volume = useAppStore((s) => s.volume)
@@ -887,6 +891,43 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             solidHighlight
           />
         </div>
+      )}
+
+      {/* Honest loading / buffering / error states: disc and clock only move once audio is actually playing */}
+      {!clipVisible && currentTrack && (
+        playbackStatus === 'error' && playbackError ? (
+          <div className="player-playback-error" role="alert">
+            <strong>{playbackError}</strong>
+            <div className="player-playback-error-actions">
+              <button type="button" className="player-playback-retry" onClick={() => void retryCurrentTrack()}>
+                <RefreshCw size={14} />
+                {__t("Retry")}
+              </button>
+              <button
+                type="button"
+                className="player-playback-next"
+                disabled={queue.length < 2}
+                onClick={() => void playNext(true)}
+              >
+                {__t("Next track")}
+              </button>
+            </div>
+          </div>
+        ) : playbackStatus === 'resolving' ||
+          playbackStatus === 'buffering' ||
+          playbackStatus === 'retrying' ||
+          playbackStatus === 'stalled' ? (
+          <div className="player-playback-loading" role="status" aria-live="polite">
+            <Loader2 size={17} className="dock-mini-cover spinning" />
+            <span>
+              {playbackStatus === 'retrying'
+                ? __t("Connection is unstable. Retrying…")
+                : playbackStatus === 'stalled'
+                  ? __t("Buffering…")
+                  : __t("Loading track…")}
+            </span>
+          </div>
+        ) : null
       )}
 
       {/* Bottom-Left HUD: Audio Output Device Picker + Volume (Honoring MD Vinyl AirPlay position) */}

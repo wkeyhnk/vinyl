@@ -11,6 +11,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Power,
   RefreshCw,
   Server,
   Settings2,
@@ -41,6 +42,8 @@ export const AuthModal: React.FC = () => {
   const activeSource = useAppStore((s) => s.activeSource)
   const authStatuses = useAppStore((s) => s.authStatuses)
   const localFolders = useAppStore((s) => s.localFolders)
+  const settings = useAppStore((s) => s.settings)
+  const setSourceEnabled = useAppStore((s) => s.setSourceEnabled)
 
   const closeSourceHub = useAppStore((s) => s.closeSourceHub)
   const setSourceHubTab = useAppStore((s) => s.setSourceHubTab)
@@ -105,13 +108,17 @@ export const AuthModal: React.FC = () => {
   const isAnon = onlineSource ? ANON_SOURCES.includes(onlineSource) : false
   const isAnonymous = onlineAuth?.loginMethod === 'anonymous'
   const isLoggedIn = Boolean(onlineAuth?.loggedIn)
+  const disabledSources = new Set<MusicSource>(settings.disabledSources ?? [])
+  const selectedSourceDisabled = disabledSources.has(selectedSource)
 
   const selectSource = (src: MusicSource) => {
     setSourceHubTab(src)
     setEditingCustom(false)
     setFeedback(null)
     setTokenInput('')
-    const connected = src === 'local' || Boolean(authStatuses[src as OnlineSource]?.loggedIn)
+    const connected =
+      !disabledSources.has(src) &&
+      (src === 'local' || Boolean(authStatuses[src as OnlineSource]?.loggedIn))
     if (connected && src !== activeSource) {
       void setActiveSource(src)
     }
@@ -279,10 +286,15 @@ export const AuthModal: React.FC = () => {
   const showCustomForm = isCustom && (!isLoggedIn || editingCustom)
   const profileLimit = 5
   const connectedProfiles = ALL_ONLINE_SOURCES.filter(
-    (src) => src !== 'custom' && Boolean(authStatuses[src]?.loggedIn)
+    (src) =>
+      src !== 'custom' &&
+      Boolean(authStatuses[src]?.loggedIn) &&
+      !disabledSources.has(src)
   ).length
-  const connectedTotal = ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)).length +
-    (localFolders.length > 0 ? 1 : 0)
+  const connectedTotal =
+    ALL_ONLINE_SOURCES.filter(
+      (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSources.has(src)
+    ).length + (localFolders.length > 0 && !disabledSources.has('local') ? 1 : 0)
 
   if (!showSourceHub) return null
 
@@ -323,9 +335,12 @@ export const AuthModal: React.FC = () => {
             const itemMeta = SOURCE_META[src]
             const selected = selectedSource === src
             const auth = src === 'local' ? null : authStatuses[src as OnlineSource]
-            const connected = src === 'local' ? localFolders.length > 0 : Boolean(auth?.loggedIn)
-            const subtitle =
-              src === 'local'
+            const rawConnected = src === 'local' ? localFolders.length > 0 : Boolean(auth?.loggedIn)
+            const isDisabled = disabledSources.has(src)
+            const connected = rawConnected && !isDisabled
+            const subtitle = isDisabled
+              ? __t("Source disabled")
+              : src === 'local'
                 ? localFolders.length > 0
                   ? __tTpl("{0} folders", [localFolders.length])
                   : __t("Folders not added")
@@ -384,9 +399,24 @@ export const AuthModal: React.FC = () => {
                 </h3>
               </div>
             </div>
-            <button className="source-hub-close-btn" onClick={closeSourceHub} aria-label={__t("Close")}>
-              <X size={15} />
-            </button>
+            <div className="source-hub-header-actions">
+              <button
+                type="button"
+                className={`source-hub-toggle-btn ${selectedSourceDisabled ? 'is-disabled' : ''}`}
+                onClick={() => void setSourceEnabled(selectedSource, selectedSourceDisabled)}
+                title={
+                  selectedSourceDisabled
+                    ? __t("Enable source in the library and search")
+                    : __t("Disable source without signing out")
+                }
+              >
+                <Power size={13} />
+                <span>{selectedSourceDisabled ? __t("Enable source") : __t("Disable source")}</span>
+              </button>
+              <button className="source-hub-close-btn" onClick={closeSourceHub} aria-label={__t("Close")}>
+                <X size={15} />
+              </button>
+            </div>
           </div>
 
           {selectedSource === 'local' ? (

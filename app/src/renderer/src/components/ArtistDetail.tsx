@@ -1,14 +1,16 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useMemo, useState } from 'react'
-import { Disc3, Heart, Loader2, Play, Shuffle, User2 } from 'lucide-react'
+import { Disc3, Heart, Loader2, Play, RefreshCw, Shuffle, User2 } from 'lucide-react'
 import type { Album, Track } from '../../../shared/types'
-import { useAppStore } from '../store/useAppStore'
+import { useAppStore, favoriteTrackKey } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
 
 export const ArtistDetail: React.FC = () => {
   const artistDetail = useAppStore((s) => s.selectedArtist)
   const loading = useAppStore((s) => s.selectedArtistLoading)
+  const artistError = useAppStore((s) => s.selectedArtistError)
+  const refreshSelectedArtist = useAppStore((s) => s.refreshSelectedArtist)
   const palette = useAppStore((s) => s.artistPalette)
   const currentTrack = useAppStore((s) => s.currentTrack)
   const isPlaying = useAppStore((s) => s.isPlaying)
@@ -16,6 +18,7 @@ export const ArtistDetail: React.FC = () => {
   const playTrackList = useAppStore((s) => s.playTrackList)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const favoriteKeys = useAppStore((s) => s.favoriteKeys)
 
   const [bioExpanded, setBioExpanded] = useState(false)
   const [tracksExpanded, setTracksExpanded] = useState(false)
@@ -145,6 +148,18 @@ export const ArtistDetail: React.FC = () => {
               <Loader2 size={28} className="dock-mini-cover spinning" />
               <span>{__t("Loading artist profile, hit singles and released albums...")}</span>
             </div>
+          ) : artistError && hotTracks.length === 0 && albums.length === 0 ? (
+            <div className="artist-error-box" role="alert">
+              <p>{artistError}</p>
+              <button
+                type="button"
+                className="artist-btn-primary"
+                onClick={() => void refreshSelectedArtist()}
+              >
+                <RefreshCw size={14} />
+                <span>{__t("Retry")}</span>
+              </button>
+            </div>
           ) : (
             <>
               {/* Section 1: artist bio */}
@@ -237,14 +252,21 @@ export const ArtistDetail: React.FC = () => {
 
                             <button
                               type="button"
-                              className={`artist-track-like ${track.liked ? 'liked' : ''}`}
+                              className={`artist-track-like ${favoriteKeys.has(favoriteTrackKey(track)) ? 'liked' : ''}`}
                               onClick={(e) => {
                                 e.stopPropagation()
                                 void toggleLikeTrack(track)
                               }}
-                              title={track.liked ? __t("Unlike") : __t("Like")}
+                              title={
+                                favoriteKeys.has(favoriteTrackKey(track))
+                                  ? __t("Remove from Favorites")
+                                  : __t("Add to Favorites")
+                              }
                             >
-                              <Heart size={14} fill={track.liked ? 'currentColor' : 'none'} />
+                              <Heart
+                                size={14}
+                                fill={favoriteKeys.has(favoriteTrackKey(track)) ? 'currentColor' : 'none'}
+                              />
                             </button>
                           </div>
                         )

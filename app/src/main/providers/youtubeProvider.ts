@@ -351,11 +351,10 @@ export class YouTubeProvider implements OnlineMusicProvider {
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
+    // Only the listener's own YouTube Music library belongs here. Public search/chart
+    // recommendations are never substituted for a missing or signed-out account.
     const own = await this.libraryTracks()
-    if (own.length > 0) return shelfFromTracks('youtube', own)
-    const entries = await this.searchRaw('popular music hits', 20)
-    const tracks = entries.map(mapEntry).filter((t) => t.id)
-    return shelfFromTracks('youtube', tracks)
+    return shelfFromTracks('youtube', own)
   }
 
   async getPlaylists(): Promise<Playlist[]> {
@@ -447,14 +446,24 @@ export class YouTubeProvider implements OnlineMusicProvider {
   }
 
   async getArtistDetail(artistName: string, hintId?: string): Promise<ArtistDetail | null> {
-    const query = hintId || artistName
-    const entries = await this.searchRaw(query, 20)
-    const tracks = entries.map(mapEntry).filter((t) => t.id)
+    const clean = artistName.trim()
+    const queries = Array.from(new Set([hintId, clean].filter((q): q is string => Boolean(q))))
+    let tracks: Track[] = []
+    let matchedQuery = queries[0] ?? clean
+    for (const query of queries) {
+      const entries = await this.searchRaw(query, 20)
+      tracks = entries.map(mapEntry).filter((t) => t.id)
+      if (tracks.length > 0) {
+        matchedQuery = query
+        break
+      }
+    }
     if (tracks.length === 0) return null
     return {
-      id: hintId || artistName,
+      id: hintId || matchedQuery,
       source: 'youtube',
-      name: artistName,
+      name: clean || tracks[0].artist,
+      avatarUrl: tracks[0].coverUrl,
       bio: '',
       hotTracks: tracks,
       albums: []
@@ -462,10 +471,6 @@ export class YouTubeProvider implements OnlineMusicProvider {
   }
 
   async getExploreFeed(): Promise<ExploreFeed> {
-    const own = await this.libraryTracks()
-    if (own.length > 0) return buildExploreFeed('youtube', own)
-    const entries = await this.searchRaw('new music 2026', 24)
-    const tracks = entries.map(mapEntry).filter((t) => t.id)
-    return buildExploreFeed('youtube', tracks)
+    return buildExploreFeed('youtube', await this.libraryTracks())
   }
 }

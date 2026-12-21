@@ -109,10 +109,37 @@ describe('VinylDatabase (sql.js)', () => {
 
     const reopened = new VinylDatabase(dbPath)
     await reopened.init()
-    expect(reopened.listVinylPlaylists()).toHaveLength(1)
+    const reopenedList = reopened.listVinylPlaylists()
+    expect(reopenedList).toHaveLength(2)
+    expect(reopenedList[0].isFavoritesPlaylist).toBe(true)
     expect(reopened.getVinylPlaylistTracks('vinyl-pl-test').map((t) => t.id)).toEqual(['y-1'])
-    reopened.deleteVinylPlaylist('vinyl-pl-test')
-    expect(reopened.listVinylPlaylists()).toHaveLength(0)
+
+    // Built-in Favorites cannot be renamed or deleted, but stores tracks durably.
+    reopened.deleteVinylPlaylist('vinyl-favorites')
+    expect(reopened.getVinylPlaylist('vinyl-favorites')).not.toBeNull()
+    expect(reopened.renameVinylPlaylist('vinyl-favorites', 'Nope')?.title).toBe('Favorites')
+    expect(reopened.addTrackToVinylPlaylist('vinyl-favorites', yandexTrack).ok).toBe(true)
+    reopened.flushSync()
+    const reopenedAgain = new VinylDatabase(dbPath)
+    await reopenedAgain.init()
+    expect(reopenedAgain.getVinylPlaylistTracks('vinyl-favorites').map((t) => t.id)).toEqual(['y-1'])
+
+    reopenedAgain.hideLibraryItem({
+      key: 'album::kendrick lamar::damn',
+      kind: 'album',
+      title: 'DAMN.',
+      artist: 'Kendrick Lamar',
+      source: 'yandex',
+      itemId: 'ya-damn',
+      createdAt: Date.now()
+    })
+    expect(reopenedAgain.getHiddenLibraryKeys().has('album::kendrick lamar::damn')).toBe(true)
+    reopenedAgain.unhideLibraryItem('album::kendrick lamar::damn')
+    expect(reopenedAgain.getHiddenLibraryKeys().size).toBe(0)
+
+    reopenedAgain.deleteVinylPlaylist('vinyl-pl-test')
+    expect(reopenedAgain.getVinylPlaylist('vinyl-pl-test')).toBeNull()
+    reopenedAgain.close()
     reopened.close()
   })
 })

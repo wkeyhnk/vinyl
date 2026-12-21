@@ -59,7 +59,14 @@ function mapTrack(raw: any): Track {
     coverUrl: coverUrl(raw?.coverUri ?? raw?.ogImage ?? album?.coverUri),
     extra: {
       yandexId: String(raw?.id ?? raw?.realId ?? ''),
-      coverUri: String(album?.coverUri ?? raw?.coverUri ?? '')
+      coverUri: String(album?.coverUri ?? raw?.coverUri ?? ''),
+      artistId: Array.isArray(raw?.artists) && raw.artists[0]?.id ? String(raw.artists[0].id) : '',
+      singerMids: Array.isArray(raw?.artists)
+        ? raw.artists
+            .filter((a: any) => a?.id && a?.name)
+            .map((a: any) => `${String(a.name).trim()}:${String(a.id).trim()}`)
+            .join('|')
+        : ''
     }
   }
 }
@@ -795,35 +802,102 @@ export class YandexMusicProvider implements OnlineMusicProvider {
   }
 
   async getArtistDetail(artistName: string, hintId?: string): Promise<ArtistDetail | null> {
+    const clean = artistName.trim()
+    if (!clean) return null
     let artistId = hintId || ''
-    let name = artistName
+    let name = clean
     let avatarUrl: string | undefined
-    if (!artistId) {
-      const s = await this.search(artistName)
-      const found = s.artists?.[0]
-      if (!found) return null
-      artistId = found.id
-      name = found.name
-      avatarUrl = found.avatarUrl
+    let artist: any = null
+    let albums: Album[] = []
+    let hotTracks: Track[] = []
+
+    const loadProfile = async (id: string): Promise<boolean> => {
+      const [infoRes, albumsRes, tracksRes] = await Promise.allSettled([
+        fetchJson<any>(`${API}/artists/${encodeURIComponent(id)}`, { headers: this.headers() }, 12000),
+        fetchJson<any>(`${API}/artists/${encodeURIComponent(id)}/direct-albums`, { headers: this.headers() }, 15000),
+        fetchJson<any>(`${API}/artists/${encodeURIComponent(id)}/track-compilations`, { headers: this.headers() }, 15000)
+      ])
+      if (infoRes.status !== 'fulfilled') return false
+      const info = infoRes.value
+      const found = info?.result?.artist ?? info?.result
+      if (!found) return false
+      artist = found
+      name = String(found.name ?? name)
+      avatarUrl = coverUrl(found.cover?.uri ?? found.ogImage) ?? avatarUrl
+      if (albumsRes.status === 'fulfilled') {
+        albums = (albumsRes.value?.result ?? []).filter((a: any) => a?.id).map(mapAlbum)
+      }
+      if (tracksRes.status === 'fulfilled') {
+        const rawTracks: any[] = Array.isArray(tracksRes.value?.result?.compilations)
+          ? tracksRes.value.result.compilations.flatMap((c: any) => c?.tracks ?? [])
+          : []
+        hotTracks = rawTracks.filter((t: any) => t?.id).map(mapTrack)
+      }
+      return true
     }
-    if (!artistId) return null
-    const [info, albumsRes, tracksRes] = await Promise.all([
-      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}`, { headers: this.headers() }, 15000),
-      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}/direct-albums`, { headers: this.headers() }, 15000),
-      fetchJson<any>(`${API}/artists/${encodeURIComponent(artistId)}/track-compilations`, { headers: this.headers() }, 15000)
-    ])
-    const artist = info?.result?.artist ?? info?.result
-    if (artist) {
-      name = String(artist.name ?? name)
-      avatarUrl = coverUrl(artist.cover?.uri ?? artist.ogImage) ?? avatarUrl
+
+    let loaded = false
+    if (artistId) loaded = await loadProfile(artistId).catch(() => false)
+
+    // Look up through search when the hint id is missing, stale or restricted.
+    let searchResult: SearchResult | null = null
+    if (!loaded) {
+      searchResult = await this.search(clean).catch(() => null)
+      const candidates = searchResult?.artists ?? []
+      const exact = candidates.find((a) => a.name.trim().toLowerCase() === clean.toLowerCase())
+      const found = exact ?? candidates[0]
+      if (found?.id) {
+        artistId = found.id
+        name = found.name || name
+        avatarUrl = found.avatarUrl ?? avatarUrl
+        loaded = await loadProfile(artistId).catch(() => false)
+      }
     }
-    const albums: Album[] = (albumsRes?.result ?? []).filter((a: any) => a?.id).map(mapAlbum)
-    const rawTracks: any[] = Array.isArray(tracksRes?.result?.compilations)
-      ? tracksRes.result.compilations.flatMap((c: any) => c?.tracks ?? [])
-      : []
-    const hotTracks = rawTracks.filter((t) => t?.id).map(mapTrack)
+
+    if (!artist) {
+      // Network/API failure for the profile: build a page from search results if possible.
+      if (!searchResult) searchResult = await this.search(clean).catch(() => null)
+      if (!searchResult) return null
+      const q = clean.toLowerCase()
+      const matches = (value: string) => {
+        const v = value.toLowerCase()
+        return v.includes(q) || q.includes(v)
+      }
+      hotTracks = searchResult.tracks.filter((t) => matches(t.artist)).slice(0, 30)
+      albums = searchResult.albums.filter((a) => matches(a.artist))
+      if (hotTracks.length === 0 && albums.length === 0) return null
+      return {
+        id: artistId || `yandex-${clean}`,
+        source: 'yandex',
+        name,
+        avatarUrl: avatarUrl ?? searchResult.artists?.[0]?.avatarUrl,
+        bio: '',
+        hotTracks,
+        albums
+      }
+    }
+
+    if (hotTracks.length === 0 || albums.length === 0) {
+      try {
+        const q = name.trim().toLowerCase()
+        const sr = searchResult ?? (await this.search(name))
+        if (hotTracks.length === 0) {
+          for (const t of sr.tracks) {
+            if (t.artist.toLowerCase().includes(q) || q.includes(t.artist.toLowerCase())) hotTracks.push(t)
+            if (hotTracks.length >= 30) break
+          }
+        }
+        if (albums.length === 0) {
+          for (const a of sr.albums) {
+            if (a.artist.toLowerCase().includes(q) || q.includes(a.artist.toLowerCase())) albums.push(a)
+          }
+        }
+      } catch {
+        // Keep whatever profile/API data was available.
+      }
+    }
     return {
-      id: artistId,
+      id: artistId || String(artist.id ?? clean),
       source: 'yandex',
       name,
       avatarUrl,

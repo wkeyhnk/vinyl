@@ -2,6 +2,7 @@ import { join } from 'path'
 import * as electron from 'electron'
 import { app } from 'electron'
 import { installMacMenu } from './macOS'
+import { applyNetworkProxy } from './networkProxy'
 import { registerIpcHandlers } from './ipcHandlers'
 import { setMainLanguage } from './i18n'
 import {
@@ -92,6 +93,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers({ db, cache, registry, windowManager })
 
   const settings = db.getSettings()
+  await applyNetworkProxy(settings)
   windowManager.createMainWindow(settings)
   initAutoUpdater(() => windowManager?.getMainWindow() ?? null)
   registry.local.initWatchers()
