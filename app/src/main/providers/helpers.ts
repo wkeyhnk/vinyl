@@ -27,6 +27,8 @@ export function makeAlbum(source: MusicSource, raw: {
   genre?: string
   trackCount?: number
   isExplicitlyCollected?: boolean
+  isSingle?: boolean
+  tracklistComplete?: boolean
   extra?: Record<string, string>
 }): Album {
   return {
@@ -41,6 +43,8 @@ export function makeAlbum(source: MusicSource, raw: {
     totalPlayCount: 0,
     collectedTrackCount: 0,
     isExplicitlyCollected: raw.isExplicitlyCollected ?? false,
+    isSingle: raw.isSingle,
+    tracklistComplete: raw.tracklistComplete,
     extra: raw.extra
   }
 }
@@ -68,7 +72,8 @@ export function shelfFromTracks(source: MusicSource, tracks: Track[]): AlbumShel
           coverUrl: track.coverUrl,
           year: track.year,
           genre: track.genre,
-          trackCount: 0
+          trackCount: 0,
+          tracklistComplete: true
         }),
         tracks: []
       }
@@ -78,8 +83,13 @@ export function shelfFromTracks(source: MusicSource, tracks: Track[]): AlbumShel
     entry.album.trackCount = entry.tracks.length
     if (!entry.album.coverUrl && track.coverUrl) entry.album.coverUrl = track.coverUrl
   }
-  const albums = [...grouped.values()].map((entry) => ({ ...entry.album, tracks: entry.tracks }))
-  return buildRankedAlbumShelf({ source, collectedAlbums: albums, likedTracks: tracks, playCountMap: new Map() })
+  const albums = [...grouped.values()].map((entry) => ({
+    ...entry.album,
+    isSingle: entry.tracks.length === 1,
+    tracklistComplete: true,
+    tracks: entry.tracks
+  }))
+  return buildRankedAlbumShelf({ source, collectedAlbums: albums, likedTracks: [], playCountMap: new Map() })
 }
 
 export function buildExploreFeed(

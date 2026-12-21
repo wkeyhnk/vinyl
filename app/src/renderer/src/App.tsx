@@ -2,12 +2,14 @@ import { t as __t } from './i18n'
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, LayoutGrid, Library } from 'lucide-react'
 import { AddToPlaylistModal } from './components/AddToPlaylistModal'
+import { PlaylistTracksPickerModal } from './components/PlaylistTracksPickerModal'
 import { AlbumDetail } from './components/AlbumDetail'
 import { ArtistDetail } from './components/ArtistDetail'
 import { AuthModal } from './components/AuthModal'
 import { UpdateModal } from './components/UpdateModal'
 import { FloatingDock } from './components/FloatingDock'
 import { LaunchSplash } from './components/LaunchSplash'
+import { OnboardingFlow } from './components/OnboardingFlow'
 import { LiquidGlassEngine } from './components/LiquidGlassEngine'
 import { QueueDrawer } from './components/QueueDrawer'
 import { RecordShelf } from './components/RecordShelf'
@@ -641,11 +643,15 @@ export const App: React.FC = () => {
           </Suspense>
           <AuthModal />
           <AddToPlaylistModal />
+          <PlaylistTracksPickerModal />
         </>
       )}
 
       {/* Update prompt */}
       <UpdateModal />
+
+      {/* First-run guided setup (resumable, replayable from Settings) */}
+      <OnboardingFlow />
 
       {/* Global Toast */}
       {toastMessage && <div className="toast-banner">{toastMessage}</div>}

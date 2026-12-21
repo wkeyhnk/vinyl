@@ -8,6 +8,7 @@ import {
   type AppSettings,
   type LocalFolderInfo,
   type MusicSource,
+  type Playlist,
   type Track,
   type TrackNote,
   type TrackNoteColor
@@ -162,6 +163,31 @@ export class VinylDatabase {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (source, track_id)
       );
+
+      CREATE TABLE IF NOT EXISTS json_cache (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS vinyl_playlists (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS vinyl_playlist_tracks (
+        playlist_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        track_json TEXT NOT NULL,
+        PRIMARY KEY (playlist_id, source, track_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_vinyl_playlist_tracks_playlist
+        ON vinyl_playlist_tracks(playlist_id, position);
     `)
   }
 
@@ -527,6 +553,230 @@ export class VinylDatabase {
     }
     stmt.free()
     return rows
+  }
+
+  // ---- Persistent JSON cache (provider album/track-list cache) ----
+
+  getJsonCache<T>(key: string): { value: T; updatedAt: number } | null {
+    const stmt = this.db.prepare('SELECT value_json, updated_at FROM json_cache WHERE key = ? LIMIT 1')
+    stmt.bind([key])
+    let out: { value: T; updatedAt: number } | null = null
+    if (stmt.step()) {
+      const row = stmt.getAsObject()
+      try {
+        out = { value: JSON.parse(String(row.value_json)) as T, updatedAt: Number(row.updated_at ?? 0) }
+      } catch {
+        out = null
+      }
+    }
+    stmt.free()
+    return out
+  }
+
+  setJsonCache(key: string, value: unknown): void {
+    this.db.run(
+      `INSERT INTO json_cache (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      [key, JSON.stringify(value), Date.now()]
+    )
+    this.schedulePersist()
+  }
+
+  // ---- Vinyl-owned cross-source playlists ----
+
+  private vinylTrackKey(track: Pick<Track, 'title' | 'artist' | 'duration'>): string {
+    const norm = (v: string) =>
+      v
+        .toLowerCase()
+        .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+    return `${norm(track.artist)}::${norm(track.title)}::${Math.round((track.duration || 0) / 3)}`
+  }
+
+  listVinylPlaylists(): Playlist[] {
+    const stmt = this.db.prepare('SELECT * FROM vinyl_playlists ORDER BY updated_at DESC, created_at DESC')
+    const out: Playlist[] = []
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      const id = String(row.id)
+      const trackStmt = this.db.prepare(
+        'SELECT track_json FROM vinyl_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
+      )
+      trackStmt.bind([id])
+      let count = 0
+      let coverUrl: string | undefined
+      while (trackStmt.step()) {
+        try {
+          const t = JSON.parse(String(trackStmt.getAsObject().track_json)) as Track
+          if (!coverUrl && t.coverUrl) coverUrl = t.coverUrl
+        } catch {
+          // ignore corrupt row
+        }
+        count += 1
+      }
+      trackStmt.free()
+      out.push({
+        id,
+        source: 'local',
+        origin: 'vinyl',
+        isVinylPlaylist: true,
+        canEdit: true,
+        title: String(row.title),
+        creator: 'Vinyl',
+        coverUrl,
+        trackCount: count,
+        extra: { vinylPlaylist: '1' }
+      })
+    }
+    stmt.free()
+    return out
+  }
+
+  getVinylPlaylist(id: string): Playlist | null {
+    return this.listVinylPlaylists().find((p) => p.id === id) ?? null
+  }
+
+  createVinylPlaylist(id: string, title: string): Playlist {
+    const now = Date.now()
+    const clean = title.trim().slice(0, 120) || 'New playlist'
+    this.db.run('INSERT INTO vinyl_playlists (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)', [
+      id,
+      clean,
+      now,
+      now
+    ])
+    this.schedulePersist()
+    return {
+      id,
+      source: 'local',
+      origin: 'vinyl',
+      isVinylPlaylist: true,
+      canEdit: true,
+      title: clean,
+      creator: 'Vinyl',
+      trackCount: 0,
+      extra: { vinylPlaylist: '1' }
+    }
+  }
+
+  renameVinylPlaylist(id: string, title: string): Playlist | null {
+    const clean = title.trim().slice(0, 120)
+    if (!clean) return null
+    this.db.run('UPDATE vinyl_playlists SET title = ?, updated_at = ? WHERE id = ?', [clean, Date.now(), id])
+    this.schedulePersist()
+    return this.getVinylPlaylist(id)
+  }
+
+  deleteVinylPlaylist(id: string): void {
+    this.db.run('DELETE FROM vinyl_playlist_tracks WHERE playlist_id = ?', [id])
+    this.db.run('DELETE FROM vinyl_playlists WHERE id = ?', [id])
+    this.schedulePersist()
+  }
+
+  getVinylPlaylistTracks(id: string): Track[] {
+    const stmt = this.db.prepare(
+      'SELECT track_json FROM vinyl_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
+    )
+    stmt.bind([id])
+    const tracks: Track[] = []
+    while (stmt.step()) {
+      try {
+        const t = JSON.parse(String(stmt.getAsObject().track_json)) as Track
+        if (t && t.id) tracks.push(t)
+      } catch {
+        // ignore corrupt row
+      }
+    }
+    stmt.free()
+    return tracks
+  }
+
+  addTrackToVinylPlaylist(
+    playlistId: string,
+    track: Track
+  ): { ok: boolean; alreadyExists?: boolean; playlist?: Playlist | null } {
+    const existing = this.getVinylPlaylistTracks(playlistId)
+    const targetKey = this.vinylTrackKey(track)
+    const duplicate = existing.some(
+      (t) => (t.source === track.source && t.id === track.id) || this.vinylTrackKey(t) === targetKey
+    )
+    if (duplicate) return { ok: true, alreadyExists: true, playlist: this.getVinylPlaylist(playlistId) }
+    const posStmt = this.db.prepare(
+      'SELECT COALESCE(MAX(position), -1) AS max_pos FROM vinyl_playlist_tracks WHERE playlist_id = ?'
+    )
+    posStmt.bind([playlistId])
+    let pos = 0
+    if (posStmt.step()) pos = Number(posStmt.getAsObject().max_pos ?? -1) + 1
+    posStmt.free()
+    this.db.run(
+      'INSERT INTO vinyl_playlist_tracks (playlist_id, position, source, track_id, track_json) VALUES (?, ?, ?, ?, ?)',
+      [playlistId, pos, track.source, track.id, JSON.stringify(track)]
+    )
+    this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
+    this.schedulePersist()
+    return { ok: true, playlist: this.getVinylPlaylist(playlistId) }
+  }
+
+  removeTrackFromVinylPlaylist(playlistId: string, source: MusicSource, trackId: string): Playlist | null {
+    this.db.run('DELETE FROM vinyl_playlist_tracks WHERE playlist_id = ? AND source = ? AND track_id = ?', [
+      playlistId,
+      source,
+      trackId
+    ])
+    this.rewriteVinylTrackPositions(playlistId)
+    this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
+    this.schedulePersist()
+    return this.getVinylPlaylist(playlistId)
+  }
+
+  moveTrackInVinylPlaylist(playlistId: string, fromIndex: number, toIndex: number): boolean {
+    const rows = this.getVinylPlaylistRows(playlistId)
+    if (fromIndex < 0 || fromIndex >= rows.length) return false
+    const target = Math.max(0, Math.min(rows.length - 1, toIndex))
+    if (fromIndex === target) return true
+    const [moved] = rows.splice(fromIndex, 1)
+    rows.splice(target, 0, moved)
+    this.writeVinylPlaylistRows(playlistId, rows)
+    this.db.run('UPDATE vinyl_playlists SET updated_at = ? WHERE id = ?', [Date.now(), playlistId])
+    this.schedulePersist()
+    return true
+  }
+
+  private getVinylPlaylistRows(playlistId: string): Array<{ source: MusicSource; trackId: string; json: string }> {
+    const stmt = this.db.prepare(
+      'SELECT source, track_id, track_json FROM vinyl_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
+    )
+    stmt.bind([playlistId])
+    const rows: Array<{ source: MusicSource; trackId: string; json: string }> = []
+    while (stmt.step()) {
+      const r = stmt.getAsObject()
+      rows.push({
+        source: String(r.source) as MusicSource,
+        trackId: String(r.track_id),
+        json: String(r.track_json)
+      })
+    }
+    stmt.free()
+    return rows
+  }
+
+  private writeVinylPlaylistRows(
+    playlistId: string,
+    rows: Array<{ source: MusicSource; trackId: string; json: string }>
+  ): void {
+    this.db.run('DELETE FROM vinyl_playlist_tracks WHERE playlist_id = ?', [playlistId])
+    rows.forEach((row, index) => {
+      this.db.run(
+        'INSERT INTO vinyl_playlist_tracks (playlist_id, position, source, track_id, track_json) VALUES (?, ?, ?, ?, ?)',
+        [playlistId, index, row.source, row.trackId, row.json]
+      )
+    })
+  }
+
+  private rewriteVinylTrackPositions(playlistId: string): void {
+    const rows = this.getVinylPlaylistRows(playlistId)
+    this.writeVinylPlaylistRows(playlistId, rows)
   }
 
   // ---- Settings ----

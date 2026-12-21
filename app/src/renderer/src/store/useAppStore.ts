@@ -23,6 +23,7 @@ import {
   type DesktopLyricsSettings,
   type ExploreFeed,
   type LastPlaybackSession,
+  type LibrarySource,
   type LocalClipInfo,
   type LocalFolderInfo,
   type LyricLine,
@@ -88,7 +89,7 @@ interface SourceSpaceState {
 
 const EXPLORE_CACHE_KEY_PREFIX = 'vinyl_explore_cache_v1:'
 
-function readCachedExploreFeed(source: MusicSource): ExploreFeed | null {
+function readCachedExploreFeed(source: LibrarySource): ExploreFeed | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
     const raw = window.localStorage.getItem(`${EXPLORE_CACHE_KEY_PREFIX}${source}`)
@@ -103,7 +104,7 @@ function readCachedExploreFeed(source: MusicSource): ExploreFeed | null {
   }
 }
 
-function writeCachedExploreFeed(source: MusicSource, feed: ExploreFeed): void {
+function writeCachedExploreFeed(source: LibrarySource, feed: ExploreFeed): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return
     window.localStorage.setItem(`${EXPLORE_CACHE_KEY_PREFIX}${source}`, JSON.stringify(feed))
@@ -112,10 +113,10 @@ function writeCachedExploreFeed(source: MusicSource, feed: ExploreFeed): void {
   }
 }
 
-const exploreWarmedThisSession = new Set<MusicSource>()
-const sourceTransientRetries = new Map<MusicSource, number>()
+const exploreWarmedThisSession = new Set<LibrarySource>()
+const sourceTransientRetries = new Map<LibrarySource, number>()
 
-const createEmptySpace = (source: MusicSource): SourceSpaceState => ({
+const createEmptySpace = (source: LibrarySource): SourceSpaceState => ({
   shelfTab: 'albums',
   shelf: null,
   expandedHiddenAlbums: false,
@@ -144,12 +145,12 @@ export interface OpenDetailOrigin {
 
 interface AppState {
   // Navigation & Space Isolation
-  activeSource: MusicSource
+  activeSource: LibrarySource
   activeView: ActiveView
   previousView: ActiveView
   viewStack: ActiveView[]
   instantUpperReveal: boolean
-  spaces: Record<MusicSource, SourceSpaceState>
+  spaces: Record<LibrarySource, SourceSpaceState>
   authStatuses: Record<OnlineSource, AuthStatus>
   localFolders: LocalFolderInfo[]
   scanProgress: ScanProgressEvent | null
@@ -190,7 +191,7 @@ interface AppState {
   crossAlbumHop: boolean
   crossAlbumVisitedIds: string[]
   guessRadioMode: boolean
-  guessRadioSource: MusicSource | null
+  guessRadioSource: LibrarySource | null
   guessMoreLoading: boolean
   actualQuality: AudioQuality | null
   streamNotice: string | null
@@ -214,7 +215,10 @@ interface AppState {
   showSettings: boolean
   showSourceHub: boolean
   playlistPickerTrack: Track | null
-  isFirstRunLogin: boolean
+  /** Target playlist for the "add tracks from library" picker. */
+  playlistTracksTarget: Playlist | null
+  /** Replayable onboarding overlay; also shown automatically once for every profile. */
+  showOnboarding: boolean
   sourceHubTab: MusicSource
   authModalSource: OnlineSource | null
   isMaximized: boolean
@@ -230,17 +234,17 @@ interface AppState {
 
   // Actions
   bootstrap: () => Promise<void>
-  setActiveSource: (source: MusicSource) => Promise<void>
+  setActiveSource: (source: LibrarySource) => Promise<void>
   setShelfTab: (tab: ShelfTab) => void
   toggleExpandHiddenAlbums: () => void
   loadExploreFeed: (
-    source?: MusicSource,
+    source?: LibrarySource,
     forceRefresh?: boolean,
     options?: { silent?: boolean }
   ) => Promise<void>
   loadMoreGuessYouLike: (appendToQueue?: boolean) => Promise<Track[]>
   startGuessYouLikeRadio: (startIndex?: number) => Promise<void>
-  refreshSource: (source: MusicSource) => Promise<void>
+  refreshSource: (source: LibrarySource) => Promise<void>
   refreshAuthStatuses: () => Promise<void>
   refreshLocalFolders: () => Promise<void>
   pickAndAddLocalFolder: () => Promise<boolean>
@@ -305,11 +309,25 @@ interface AppState {
   openPlaylistPicker: (track: Track) => void
   closePlaylistPicker: () => void
   addTrackToPlaylist: (playlist: Playlist, track: Track) => Promise<PlaylistMutationResult>
+  createVinylPlaylist: (title: string, trackToAdd?: Track | null) => Promise<Playlist | null>
   createPlaylistForSource: (
     source: MusicSource,
     title: string,
     trackToAdd?: Track | null
   ) => Promise<CreatePlaylistResult>
+  openPlaylistTracksPicker: (playlist: Playlist) => void
+  closePlaylistTracksPicker: () => void
+  removeTrackFromSelectedPlaylist: (track: Track) => Promise<boolean>
+  moveTrackInSelectedPlaylist: (track: Track, direction: -1 | 1) => Promise<boolean>
+  addTrackToSelectedPlaylist: (track: Track) => Promise<boolean>
+  renameSelectedPlaylist: (title: string) => Promise<boolean>
+  deleteSelectedPlaylist: () => Promise<boolean>
+  copySelectedPlaylistToVinyl: () => Promise<boolean>
+  /** Refresh playlist lists in every loaded space after a mutation. */
+  refreshPlaylistCaches: () => Promise<void>
+  setShowOnboarding: (open: boolean) => void
+  finishOnboarding: () => Promise<void>
+  replayOnboarding: () => Promise<void>
   setVinylMaterial: (material: VinylMaterial) => Promise<void>
   setDeckStyle: (deckStyle: TurntableDeckStyle) => Promise<void>
   setAbSideFlipEnabled: (enabled: boolean) => Promise<void>
@@ -349,6 +367,7 @@ let autoSkipTimer: ReturnType<typeof setTimeout> | null = null
 let sleepTimerInterval: ReturnType<typeof setInterval> | null = null
 let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
 let lastPlaybackPersistTs = 0
+let volumeUserSet = false
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
 let guessAutoAppendPlayCount = 0
@@ -419,6 +438,7 @@ function buildPersistablePlayback(state: AppState): LastPlaybackSession | null {
     queueIndex: savedIdx,
     currentTime: Math.max(0, Math.floor(persistedTime)),
     volume: state.volume,
+    volumeUserSet,
     shuffle: state.shuffle,
     repeatMode: state.repeatMode,
     playbackOriginTab: state.playbackOriginTab,
@@ -650,6 +670,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   viewStack: [],
   instantUpperReveal: false,
   spaces: {
+    all: createEmptySpace('all'),
     local: createEmptySpace('local'),
     yandex: createEmptySpace('yandex'),
     youtube: createEmptySpace('youtube'),
@@ -696,7 +717,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isPlaying: false,
   currentTime: 0,
   duration: 0,
-  volume: 0.85,
+  volume: 0.4,
   shuffle: false,
   repeatMode: 'all',
   crossAlbumHop: false,
@@ -723,7 +744,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   showSettings: false,
   showSourceHub: false,
   playlistPickerTrack: null,
-  isFirstRunLogin: false,
+  playlistTracksTarget: null,
+  showOnboarding: false,
   sourceHubTab: 'yandex',
   authModalSource: null,
   isMaximized: false,
@@ -909,10 +931,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (savedSession && Array.isArray(savedSession.queue) && savedSession.queue.length > 0) {
       const safeIdx = Math.max(0, Math.min(savedSession.queue.length - 1, savedSession.queueIndex || 0))
       const restoredTrack = savedSession.queue[safeIdx]
-      const restoredVol =
+      const savedVol =
         typeof savedSession.volume === 'number'
           ? Math.max(0, Math.min(1, savedSession.volume))
-          : 0.85
+          : 0.4
+      // Older builds always stored the 0.85 default even when the listener never touched
+      // the volume. Migrate that legacy default to the soft 40% start; keep custom levels.
+      let restoredVol = savedVol
+      if (savedSession.volumeUserSet === true) {
+        volumeUserSet = true
+      } else if (savedSession.volumeUserSet === undefined && Math.abs(savedVol - 0.85) < 0.011) {
+        restoredVol = 0.4
+        volumeUserSet = false
+      } else {
+        volumeUserSet = savedSession.volumeUserSet ?? false
+      }
       const restoredTime = Math.max(
         0,
         Math.min(restoredTrack.duration || 9999, savedSession.currentTime || 0)
@@ -1018,6 +1051,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       void get().refreshAuthStatuses()
       void get().refreshSource(source)
+      if (source !== 'local' && get().spaces.all?.loaded) {
+        void get().refreshSource('all')
+      }
     })
     window.vinylAPI.onRemoteCommand((cmd) => {
       if (cmd === 'toggle') void get().togglePlayPause()
@@ -1102,38 +1138,38 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     await Promise.all([get().refreshLocalFolders(), get().refreshAuthStatuses()])
 
-    // Restore last used source (or first logged-in online source if local has no folders yet)
+    // Restore the last used space. A fresh profile with 2+ connected sources opens
+    // the unified "All sources" library. The new onboarding is shown once for
+    // every profile (versioned), including existing users after the update.
     const { localFolders, authStatuses } = get()
-    const hasAnyConnectedSource =
-      localFolders.length > 0 ||
-      ALL_ONLINE_SOURCES.some((src) => Boolean(authStatuses[src]?.loggedIn))
+    const connectedRealSources: MusicSource[] = [
+      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)),
+      ...(localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+    ]
+    const validLastSource: LibrarySource | null =
+      settings.lastSource === 'all' ||
+      (settings.lastSource && (settings.lastSource === 'local' || ALL_ONLINE_SOURCES.includes(settings.lastSource as OnlineSource)))
+        ? settings.lastSource
+        : null
+    let initialSource: LibrarySource =
+      validLastSource ?? (connectedRealSources.length >= 2 ? 'all' : connectedRealSources[0] ?? 'local')
+    if (initialSource === 'all' && connectedRealSources.length === 0) initialSource = 'local'
 
-    const validLastSource: MusicSource = settings.lastSource && (settings.lastSource === 'local' || ALL_ONLINE_SOURCES.includes(settings.lastSource as OnlineSource)) ? settings.lastSource : 'local'
-    let initialSource: MusicSource = validLastSource
-    if (!settings.lastSource && localFolders.length === 0) {
-      const firstLoggedIn = ALL_ONLINE_SOURCES.find((src) => authStatuses[src]?.loggedIn)
-      if (firstLoggedIn) {
-        initialSource = firstLoggedIn
-      }
-    }
-
-    // First-time launch: present the Audio Source Login Hub immediately when no source is connected yet
-    if (!settings.hasCompletedOnboarding && !hasAnyConnectedSource && !window.vinylAPI.isMac) {
-      set({
-        activeSource: 'yandex',
-        showSourceHub: true,
-        sourceHubTab: 'yandex',
-        isFirstRunLogin: true
-      })
-      await get().refreshSource('yandex')
+    // While onboarding is open, preload the exact space that "Open the library" will
+    // land on. The listener picks appearance/sources while the library loads behind
+    // the overlay, so the shelf is ready without a loading screen at the end.
+    const needsOnboarding = (settings.onboardingVersion ?? 0) < 2
+    const onboardingTarget: LibrarySource =
+      connectedRealSources.length >= 2 ? 'all' : connectedRealSources[0] ?? 'local'
+    const preloadSource: LibrarySource = needsOnboarding ? onboardingTarget : initialSource
+    set({
+      activeSource: preloadSource,
+      showOnboarding: needsOnboarding
+    })
+    if (needsOnboarding) {
+      void get().refreshSource(preloadSource)
       return
     }
-
-    if (!settings.hasCompletedOnboarding && (hasAnyConnectedSource || window.vinylAPI.isMac)) {
-      void get().updateSettings({ hasCompletedOnboarding: true })
-    }
-
-    set({ activeSource: initialSource })
     await get().refreshSource(initialSource)
   },
 
@@ -1155,7 +1191,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ authStatuses: nextStatuses })
   },
 
-  refreshSource: async (source: MusicSource) => {
+  refreshSource: async (source: LibrarySource) => {
     if (!window.vinylAPI) return
     set((s) => ({
       spaces: {
@@ -1214,7 +1250,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setActiveSource: async (source: MusicSource) => {
+  setActiveSource: async (source: LibrarySource) => {
     const prev = get().activeSource
     if (prev === source && get().activeView === 'shelf') return
     set({
@@ -1249,7 +1285,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadExploreFeed: async (
-    targetSource?: MusicSource,
+    targetSource?: LibrarySource,
     forceRefresh = false,
     options?: { silent?: boolean }
   ) => {
@@ -1315,7 +1351,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!window.vinylAPI) return []
     const st = get()
     if (st.guessMoreLoading) return []
-    const src = (appendToQueue && st.guessRadioSource) ? st.guessRadioSource : st.activeSource
+    const src: LibrarySource =
+      (appendToQueue && st.guessRadioSource) ? st.guessRadioSource : st.activeSource
+    if (src === 'all') return []
     const curFeed = st.spaces[src]?.exploreFeed
     const existingTracks = curFeed?.guessYouLike ?? []
     const excludeIds = Array.from(
@@ -1487,9 +1525,19 @@ export const useAppStore = create<AppState>((set, get) => ({
           })
           .catch(() => {})
       }
+      // Merged albums already carry their complete cross-source track list.
+      if (album.isMerged && album.tracks && album.tracks.length > 0) {
+        set({ selectedAlbum: { ...album, tracklistComplete: true }, selectedAlbumLoading: false })
+        return
+      }
       const full = await window.vinylAPI.getAlbumDetail(album.source, album.id, album)
       if (full) {
-        set({ selectedAlbum: full, selectedAlbumLoading: false })
+        const mergedFull: Album = {
+          ...full,
+          tracklistComplete: full.tracklistComplete ?? album.tracklistComplete,
+          isSingle: full.isSingle ?? album.isSingle
+        }
+        set({ selectedAlbum: mergedFull, selectedAlbumLoading: false })
         void extractPaletteFromUrl(full.coverUrl).then((palette) => {
           set({ detailPalette: palette })
         })
@@ -1521,7 +1569,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (window.vinylAPI) {
-      const tracks = await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
+      const tracks = playlist.isVinylPlaylist
+        ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id)
+        : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
       set({ selectedPlaylistTracks: tracks, selectedPlaylistLoading: false })
     }
   },
@@ -2618,6 +2668,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setVolume: (vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol))
+    volumeUserSet = true
     audioEngine?.setVolume(clamped)
     set({ volume: clamped })
     persistPlaybackSession(get(), true)
@@ -2782,8 +2833,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ playlistPickerTrack: track })
     if (!window.vinylAPI) return
     const sp = get().spaces[track.source]
-    // Ensure playlists for the track's source are fresh & populated
-    if (!sp || sp.playlists.length === 0) {
+    // Always refresh so Vinyl-owned and newly edited provider playlists are current.
+    if (!sp || sp.playlists.length === 0 || get().activeSource === 'all') {
       void window.vinylAPI
         .getPlaylists(track.source)
         .then((playlists) => {
@@ -2805,6 +2856,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ playlistPickerTrack: null })
   },
 
+  refreshPlaylistCaches: async () => {
+    if (!window.vinylAPI) return
+    const st = get()
+    const keys = (Object.keys(st.spaces) as LibrarySource[]).filter(
+      (k) => st.spaces[k].loaded || k === st.activeSource
+    )
+    const results = await Promise.all(
+      keys.map(async (k) => ({ key: k, playlists: await window.vinylAPI!.getPlaylists(k).catch(() => null) }))
+    )
+    set((s) => {
+      const next = { ...s.spaces }
+      for (const r of results) {
+        if (r.playlists) next[r.key] = { ...next[r.key], playlists: r.playlists }
+      }
+      return { spaces: next }
+    })
+  },
+
   addTrackToPlaylist: async (playlist: Playlist, track: Track): Promise<PlaylistMutationResult> => {
     if (!window.vinylAPI) {
       return { ok: false, synced: false, message: __t("Interface not ready") }
@@ -2815,23 +2884,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         get().showToast(res.message || __t("Failed to add to playlist"))
         return res
       }
-      // Update playlist count locally when newly added
       if (!res.alreadyExists) {
-        set((s) => {
-          const sp = s.spaces[playlist.source]
-          if (!sp) return {}
-          return {
-            spaces: {
-              ...s.spaces,
-              [playlist.source]: {
-                ...sp,
-                playlists: sp.playlists.map((p) =>
-                  p.id === playlist.id ? { ...p, trackCount: p.trackCount + 1 } : p
-                )
-              }
-            }
-          }
-        })
+        await get().refreshPlaylistCaches()
+        set((s) => ({
+          selectedPlaylist:
+            s.selectedPlaylist?.id === playlist.id && s.selectedPlaylist.source === playlist.source
+              ? { ...s.selectedPlaylist, trackCount: s.selectedPlaylist.trackCount + 1 }
+              : s.selectedPlaylist
+        }))
       }
       // If added to the "Liked" playlist, also reflect liked state immediately on UI
       if (playlist.isLikedPlaylist) {
@@ -2856,6 +2916,164 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(errRes.message!)
       return errRes
     }
+  },
+
+  createVinylPlaylist: async (title: string, trackToAdd?: Track | null): Promise<Playlist | null> => {
+    if (!window.vinylAPI) return null
+    try {
+      const created = await window.vinylAPI.createVinylPlaylist(title, trackToAdd ?? null)
+      await get().refreshPlaylistCaches()
+      return created
+    } catch {
+      get().showToast(__t("Failed to create playlist, please try again later"))
+      return null
+    }
+  },
+
+  openPlaylistTracksPicker: (playlist: Playlist) => {
+    set({ playlistTracksTarget: playlist })
+  },
+
+  closePlaylistTracksPicker: () => {
+    set({ playlistTracksTarget: null })
+  },
+
+  addTrackToSelectedPlaylist: async (track: Track): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist) return false
+    const res = await get().addTrackToPlaylist(playlist, track)
+    if (!res.ok) return false
+    if (window.vinylAPI) {
+      const fresh = playlist.isVinylPlaylist
+        ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id).catch(() => null)
+        : await window.vinylAPI
+            .getPlaylistTracks(playlist.source, playlist.id)
+            .catch(() => null)
+      if (fresh) {
+        set({
+          selectedPlaylistTracks: fresh,
+          selectedPlaylist: { ...playlist, trackCount: fresh.length },
+          selectedPlaylistLoading: false
+        })
+      }
+    }
+    return true
+  },
+
+  removeTrackFromSelectedPlaylist: async (track: Track): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !window.vinylAPI) return false
+    const res = await window.vinylAPI.removeTrackFromPlaylist(playlist, track)
+    if (!res.ok) {
+      get().showToast(res.message || __t("Failed to update playlist"))
+      return false
+    }
+    const fresh = playlist.isVinylPlaylist
+      ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id).catch(() => null)
+      : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id).catch(() => null)
+    if (fresh) {
+      set({
+        selectedPlaylistTracks: fresh,
+        selectedPlaylist: { ...playlist, trackCount: fresh.length },
+        selectedPlaylistLoading: false
+      })
+    }
+    await get().refreshPlaylistCaches()
+    return true
+  },
+
+  moveTrackInSelectedPlaylist: async (track: Track, direction: -1 | 1): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !window.vinylAPI) return false
+    const res = await window.vinylAPI.moveTrackInPlaylist(playlist, track, direction)
+    if (!res.ok) {
+      get().showToast(res.message || __t("Failed to update playlist"))
+      return false
+    }
+    const fresh = playlist.isVinylPlaylist
+      ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id).catch(() => null)
+      : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id).catch(() => null)
+    if (fresh) set({ selectedPlaylistTracks: fresh })
+    return true
+  },
+
+  renameSelectedPlaylist: async (title: string): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !window.vinylAPI) return false
+    const res = await window.vinylAPI.renamePlaylist(playlist, title)
+    if (!res.ok) {
+      get().showToast(res.message || __t("Failed to rename playlist"))
+      return false
+    }
+    const clean = title.trim()
+    set({ selectedPlaylist: { ...playlist, title: clean } })
+    await get().refreshPlaylistCaches()
+    return true
+  },
+
+  deleteSelectedPlaylist: async (): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !window.vinylAPI) return false
+    const res = await window.vinylAPI.deletePlaylist(playlist)
+    if (!res.ok) {
+      get().showToast(res.message || __t("Failed to delete playlist"))
+      return false
+    }
+    await get().refreshPlaylistCaches()
+    set({ selectedPlaylist: null, selectedPlaylistTracks: [], selectedPlaylistLoading: false })
+    get().goToShelf()
+    return true
+  },
+
+  copySelectedPlaylistToVinyl: async (): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !window.vinylAPI) return false
+    const copy = await window.vinylAPI
+      .copyPlaylistToVinyl(playlist, get().selectedPlaylistTracks)
+      .catch(() => null)
+    if (!copy) {
+      get().showToast(__t("Failed to copy playlist"))
+      return false
+    }
+    await get().refreshPlaylistCaches()
+    get().showToast(__tTpl("Playlist copied to Vinyl: {0}", [copy.title]))
+    return true
+  },
+
+  setShowOnboarding: (open: boolean) => {
+    set({ showOnboarding: open })
+  },
+
+  finishOnboarding: async () => {
+    const st = get()
+    const connected: MusicSource[] = [
+      ...ALL_ONLINE_SOURCES.filter((src) => Boolean(st.authStatuses[src]?.loggedIn)),
+      ...(st.localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+    ]
+    const target: LibrarySource = connected.length >= 2 ? 'all' : connected[0] ?? 'local'
+    await get().updateSettings({
+      onboardingVersion: 2,
+      onboardingStep: 0,
+      hasCompletedOnboarding: true,
+      lastSource: target
+    })
+    set({ showOnboarding: false, activeSource: target, activeView: 'shelf' })
+    const space = get().spaces[target]
+    if (!space?.loaded) {
+      await get().refreshSource(target)
+    } else {
+      // Everything was already preloaded behind onboarding; refresh silently.
+      void get().refreshSource(target)
+    }
+  },
+
+  replayOnboarding: async () => {
+    await get().updateSettings({
+      onboardingVersion: 0,
+      onboardingStep: 0,
+      hasCompletedOnboarding: false
+    })
+    set({ showOnboarding: true, showSettings: false })
   },
 
   createPlaylistForSource: async (
@@ -3217,13 +3435,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   setShowQueueDrawer: (open: boolean) => set({ showQueueDrawer: open }),
   setShowSettings: (open: boolean) => set({ showSettings: open }),
   openSourceHub: (tab?: MusicSource) =>
-    set((s) => ({ showSourceHub: true, sourceHubTab: tab ?? s.activeSource })),
+    set((s) => ({
+      showSourceHub: true,
+      sourceHubTab:
+        tab ??
+        (s.activeSource === 'all'
+          ? (s.settings.lastSource && s.settings.lastSource !== 'all' ? s.settings.lastSource : 'yandex')
+          : s.activeSource)
+    })),
   closeSourceHub: () => {
-    const wasFirstRun = get().isFirstRunLogin || !get().settings.hasCompletedOnboarding
-    set({ showSourceHub: false, authModalSource: null, isFirstRunLogin: false })
-    if (wasFirstRun) {
-      void get().updateSettings({ hasCompletedOnboarding: true })
-    }
+    set({ showSourceHub: false, authModalSource: null })
   },
   setSourceHubTab: (tab: MusicSource) => set({ sourceHubTab: tab }),
   setAuthModalSource: (source: OnlineSource | null) =>

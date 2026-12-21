@@ -8,15 +8,25 @@ import type {
   CustomSourceConfig,
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
+  ExploreFeed,
+  LibrarySource,
   LyricResult,
   MusicSource,
   OnlineSource,
   PlayerSnapshot,
   Playlist,
+  SearchResult,
   Track,
   TrackNoteColor
 } from '../shared/types'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
+import {
+  buildUnifiedShelf,
+  mergeAlbums,
+  mergePlaylists,
+  mergeSearchResults,
+  mergeTracks
+} from './domain/unifiedLibrary'
 import { setMainLanguage, tm } from './i18n'
 import type { ProviderRegistry } from './providers/registry'
 import type { VinylDatabase } from './storage/database'
@@ -215,13 +225,113 @@ export function registerIpcHandlers(deps: {
   })
 
   // ---- Multi-Source Library & Playback ----
-  ipcMain.handle('library:getAlbumShelf', (_e, source: MusicSource) => {
-    return registry.get(source).getAlbumShelf()
+  const isOnlineProfileSource = (source: MusicSource): boolean =>
+    source === 'yandex' || source === 'youtube' || source === 'spotify' || source === 'soundcloud' || source === 'vk'
+
+  const getConnectedSources = async (): Promise<MusicSource[]> => {
+    const connected: MusicSource[] = []
+    for (const src of ['yandex', 'vk', 'soundcloud', 'youtube', 'spotify', 'custom'] as const) {
+      try {
+        const st = await registry.getOnline(src).getAuthStatus()
+        if (st.loggedIn) connected.push(src)
+      } catch {
+        // ignore a broken source; the rest stay available
+      }
+    }
+    if (db.getLocalFolders().length > 0) connected.push('local')
+    return connected
+  }
+
+  const getProfileSlotCount = async (): Promise<number> => {
+    let count = 0
+    for (const src of ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk'] as const) {
+      try {
+        if ((await registry.getOnline(src).getAuthStatus()).loggedIn) count += 1
+      } catch {
+        // ignore
+      }
+    }
+    return count
+  }
+
+  ipcMain.handle('library:getProfileSlots', async () => ({
+    used: await getProfileSlotCount(),
+    max: 5,
+    profileSources: ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk']
+  }))
+
+  ipcMain.handle('library:getAlbumShelf', async (_e, source: LibrarySource) => {
+    if (source !== 'all') return registry.get(source).getAlbumShelf()
+    const connected = await getConnectedSources()
+    const settled = await Promise.allSettled(
+      connected.map(async (src) => ({ source: src, shelf: await registry.get(src).getAlbumShelf() }))
+    )
+    const groups: Array<{ source: MusicSource; albums: Album[] }> = []
+    for (const item of settled) {
+      if (item.status !== 'fulfilled') continue
+      const { source: src, shelf } = item.value
+      groups.push({
+        source: src,
+        albums: [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]
+      })
+    }
+    const merged = mergeAlbums(groups)
+    return buildUnifiedShelf(merged, 'all')
   })
-  ipcMain.handle('library:getPlaylists', (_e, source: MusicSource) => {
-    return registry.get(source).getPlaylists()
+
+  ipcMain.handle('library:getPlaylists', async (_e, source: LibrarySource) => {
+    const native = db.listVinylPlaylists()
+    if (source === 'all') {
+      const connected = await getConnectedSources()
+      const settled = await Promise.allSettled(
+        connected
+          .filter((src): src is Exclude<MusicSource, 'local'> => src !== 'local')
+          .map((src) => registry.get(src).getPlaylists())
+      )
+      const providerLists = settled
+        .filter((r): r is PromiseFulfilledResult<Playlist[]> => r.status === 'fulfilled')
+        .map((r) => r.value)
+      return mergePlaylists([native, ...providerLists])
+    }
+    const providerLists = await registry.get(source).getPlaylists()
+    return mergePlaylists([native, providerLists])
   })
-  ipcMain.handle('library:getExploreFeed', async (_e, source: MusicSource, refreshSeed?: number) => {
+
+  ipcMain.handle('library:getExploreFeed', async (_e, source: LibrarySource, refreshSeed?: number) => {
+    if (source === 'all') {
+      const connected = await getConnectedSources()
+      const settled = await Promise.allSettled(
+        connected
+          .filter((src): src is MusicSource => src !== 'local')
+          .map((src) => registry.get(src).getExploreFeed?.(refreshSeed))
+      )
+      const feeds = settled
+        .filter(
+          (r): r is PromiseFulfilledResult<ExploreFeed | undefined> =>
+            r.status === 'fulfilled' && Boolean(r.value)
+        )
+        .map((r) => r.value as ExploreFeed)
+      const tracks = mergeTracks(
+        feeds.map((f) => ({ source: f.source as MusicSource, tracks: [...f.guessYouLike, ...f.daily30] }))
+      )
+      const first = feeds[0]
+      return {
+        source: 'all',
+        generatedAt: Date.now(),
+        dateLabel: first?.dateLabel ?? new Date().toISOString().slice(0, 10),
+        guessYouLike: tracks.slice(0, 24),
+        daily30: tracks.slice(0, 30),
+        top30Days: [],
+        similarTracks: tracks.slice(0, 12),
+        similarPlaylists: mergePlaylists(feeds.map((f) => f.similarPlaylists ?? [])),
+        tasteProfile: {
+          topArtists: [],
+          topGenres: [],
+          similarArtists: [],
+          summary: ''
+        }
+      } satisfies ExploreFeed
+    }
     const provider = registry.get(source)
     if (provider.getExploreFeed) {
       return provider.getExploreFeed(refreshSeed)
@@ -240,7 +350,8 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle(
     'library:getGuessYouLikeBatch',
-    async (_e, source: MusicSource, excludeSongIds: string[] = []) => {
+    async (_e, source: LibrarySource, excludeSongIds: string[] = []) => {
+      if (source === 'all') return []
       const provider = registry.get(source)
       if (provider.getGuessYouLikeBatch) {
         return provider.getGuessYouLikeBatch(excludeSongIds)
@@ -248,10 +359,12 @@ export function registerIpcHandlers(deps: {
       return []
     }
   )
-  ipcMain.handle('library:getAlbumDetail', (_e, source: MusicSource, albumId: string, hintAlbum?: Album) => {
+  ipcMain.handle('library:getAlbumDetail', (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
+    if (source === 'all' || hintAlbum?.isMerged) return hintAlbum ?? null
     return registry.get(source).getAlbumDetail(albumId, hintAlbum)
   })
   ipcMain.handle('library:getPlaylistTracks', (_e, source: MusicSource, playlistId: string) => {
+    if (playlistId.startsWith('vinyl-pl-')) return db.getVinylPlaylistTracks(playlistId)
     return registry.get(source).getPlaylistTracks(playlistId)
   })
   ipcMain.handle(
@@ -260,9 +373,130 @@ export function registerIpcHandlers(deps: {
       return registry.get(source).getArtistDetail(artistName, hintId)
     }
   )
-  ipcMain.handle('library:search', (_e, source: MusicSource, keyword: string) => {
-    return registry.get(source).search(keyword)
+  ipcMain.handle('library:search', async (_e, source: LibrarySource, keyword: string): Promise<SearchResult> => {
+    if (source !== 'all') return registry.get(source).search(keyword)
+    const connected = await getConnectedSources()
+    const settled = await Promise.allSettled(
+      connected.map(async (src) => ({
+        source: src,
+        result: await registry.get(src).search(keyword)
+      }))
+    )
+    const results: Array<{ source: MusicSource; result: SearchResult | null }> = []
+    settled.forEach((item, idx) => {
+      if (item.status === 'fulfilled') results.push(item.value)
+      else results.push({ source: connected[idx], result: null })
+    })
+    const merged = mergeSearchResults(results, keyword)
+    const q = keyword.trim().toLowerCase()
+    const nativeMatches = db
+      .listVinylPlaylists()
+      .filter((p) => p.title.toLowerCase().includes(q))
+      .map((p) => ({ ...p, origin: 'vinyl' as const }))
+    merged.playlists = [...nativeMatches, ...(merged.playlists ?? [])]
+    return merged
   })
+
+  // ---- Vinyl-owned cross-source playlists ----
+  ipcMain.handle('vinyl:listPlaylists', () => db.listVinylPlaylists())
+  ipcMain.handle('vinyl:createPlaylist', (_e, title: string, track?: Track | null) => {
+    const id = `vinyl-pl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const playlist = db.createVinylPlaylist(id, String(title ?? ''))
+    if (track) db.addTrackToVinylPlaylist(id, track)
+    return db.getVinylPlaylist(id) ?? playlist
+  })
+  ipcMain.handle('vinyl:getPlaylistTracks', (_e, playlistId: string) => db.getVinylPlaylistTracks(playlistId))
+  ipcMain.handle('vinyl:addTrack', (_e, playlistId: string, track: Track) => {
+    const res = db.addTrackToVinylPlaylist(playlistId, track)
+    return {
+      ok: res.ok,
+      synced: true,
+      alreadyExists: res.alreadyExists,
+      message: res.alreadyExists ? tm('Track is already in this playlist') : undefined
+    }
+  })
+  ipcMain.handle('vinyl:removeTrack', (_e, playlistId: string, source: MusicSource, trackId: string) => {
+    db.removeTrackFromVinylPlaylist(playlistId, source, trackId)
+    return { ok: true, synced: true }
+  })
+  ipcMain.handle('vinyl:moveTrack', (_e, playlistId: string, fromIndex: number, toIndex: number) => {
+    const ok = db.moveTrackInVinylPlaylist(playlistId, fromIndex, toIndex)
+    return { ok, synced: true }
+  })
+  ipcMain.handle('vinyl:renamePlaylist', (_e, playlistId: string, title: string) => {
+    const updated = db.renameVinylPlaylist(playlistId, title)
+    if (!updated) return { ok: false, synced: true, message: tm('Playlist name cannot be empty') }
+    return { ok: true, synced: true }
+  })
+  ipcMain.handle('vinyl:deletePlaylist', (_e, playlistId: string) => {
+    db.deleteVinylPlaylist(playlistId)
+    return { ok: true, synced: true }
+  })
+
+  ipcMain.handle('library:removeTrackFromPlaylist', async (_e, playlist: Playlist, track: Track) => {
+    if (playlist.isVinylPlaylist) {
+      db.removeTrackFromVinylPlaylist(playlist.id, track.source, track.id)
+      return { ok: true, synced: true }
+    }
+    const provider = registry.get(playlist.source)
+    if (!provider.removeTrackFromPlaylist) {
+      return { ok: false, synced: false, message: tm('This playlist is read-only. Save a copy to Vinyl to edit it.') }
+    }
+    const res = await provider.removeTrackFromPlaylist(playlist, track)
+    return res
+  })
+  ipcMain.handle(
+    'library:moveTrackInPlaylist',
+    async (_e, playlist: Playlist, track: Track, direction: -1 | 1) => {
+      if (playlist.isVinylPlaylist) {
+        const tracks = db.getVinylPlaylistTracks(playlist.id)
+        const from = tracks.findIndex((t) => t.source === track.source && t.id === track.id)
+        const to = from + direction
+        if (from < 0 || to < 0 || to >= tracks.length) return { ok: true, synced: true }
+        db.moveTrackInVinylPlaylist(playlist.id, from, to)
+        return { ok: true, synced: true }
+      }
+      const provider = registry.get(playlist.source)
+      if (!provider.moveTrackInPlaylist) {
+        return { ok: false, synced: false, message: tm('This playlist is read-only. Save a copy to Vinyl to edit it.') }
+      }
+      const res = await provider.moveTrackInPlaylist(playlist, track, direction)
+      return res
+    }
+  )
+  ipcMain.handle('library:renamePlaylist', async (_e, playlist: Playlist, title: string) => {
+    if (playlist.isVinylPlaylist) {
+      const updated = db.renameVinylPlaylist(playlist.id, title)
+      if (!updated) return { ok: false, synced: true, message: tm('Playlist name cannot be empty') }
+      return { ok: true, synced: true }
+    }
+    const provider = registry.get(playlist.source)
+    if (!provider.renamePlaylist) {
+      return { ok: false, synced: false, message: tm('This playlist is read-only. Save a copy to Vinyl to edit it.') }
+    }
+    const res = await provider.renamePlaylist(playlist, title)
+    return res
+  })
+  ipcMain.handle('library:deletePlaylist', async (_e, playlist: Playlist) => {
+    if (playlist.isVinylPlaylist) {
+      db.deleteVinylPlaylist(playlist.id)
+      return { ok: true, synced: true }
+    }
+    const provider = registry.get(playlist.source)
+    if (!provider.deletePlaylist) {
+      return { ok: false, synced: false, message: tm('This playlist is read-only. Save a copy to Vinyl to edit it.') }
+    }
+    const res = await provider.deletePlaylist(playlist)
+    return res
+  })
+  ipcMain.handle('library:copyPlaylistToVinyl', async (_e, playlist: Playlist, tracks?: Track[]) => {
+    const sourceTracks = tracks ?? (await registry.get(playlist.source).getPlaylistTracks(playlist.id))
+    const id = `vinyl-pl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const copy = db.createVinylPlaylist(id, playlist.title)
+    for (const track of sourceTracks) db.addTrackToVinylPlaylist(copy.id, track)
+    return db.getVinylPlaylist(copy.id) ?? copy
+  })
+  ipcMain.handle('library:getVinylPlaylists', () => db.listVinylPlaylists())
   const crossSourceTrackCache = new Map<string, Track | null>()
   const normalizeMatch = (text: string): string =>
     text
@@ -470,11 +704,20 @@ export function registerIpcHandlers(deps: {
     return { ok: false, collected: !targetCollected, synced: false, message: tm('The current audio source does not currently support collection album synchronization.') }
   })
   ipcMain.handle('library:addTrackToPlaylist', async (_e, playlist: Playlist, track: Track) => {
+    if (playlist.isVinylPlaylist) {
+      const res = db.addTrackToVinylPlaylist(playlist.id, track)
+      return {
+        ok: res.ok,
+        synced: true,
+        alreadyExists: res.alreadyExists,
+        message: res.alreadyExists ? tm('Track is already in this playlist') : undefined
+      }
+    }
     const provider = registry.get(playlist.source)
     if (provider.addTrackToPlaylist) {
       return provider.addTrackToPlaylist(playlist, track)
     }
-    return { ok: false, synced: false, message: tm('The current audio source does not support adding songs to the playlist.') }
+    return { ok: false, synced: false, message: tm('This playlist is read-only. Save a copy to Vinyl to edit it.') }
   })
   ipcMain.handle('library:createPlaylist', async (_e, source: MusicSource, title: string) => {
     const provider = registry.get(source)

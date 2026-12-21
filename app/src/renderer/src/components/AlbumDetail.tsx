@@ -1,6 +1,23 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useLayoutEffect, useRef, useState } from 'react'
-import { Dices, Heart, ListPlus, ListStart, Loader2, Play, Shuffle } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Dices,
+  Heart,
+  ListPlus,
+  ListStart,
+  Loader2,
+  Lock,
+  Pencil,
+  Play,
+  Plus,
+  Shuffle,
+  Trash2,
+  X
+} from 'lucide-react'
 import type { BackdropStyle, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
@@ -35,8 +52,18 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
+  const openPlaylistTracksPicker = useAppStore((s) => s.openPlaylistTracksPicker)
+  const removeTrackFromSelectedPlaylist = useAppStore((s) => s.removeTrackFromSelectedPlaylist)
+  const moveTrackInSelectedPlaylist = useAppStore((s) => s.moveTrackInSelectedPlaylist)
+  const renameSelectedPlaylist = useAppStore((s) => s.renameSelectedPlaylist)
+  const deleteSelectedPlaylist = useAppStore((s) => s.deleteSelectedPlaylist)
+  const copySelectedPlaylistToVinyl = useAppStore((s) => s.copySelectedPlaylistToVinyl)
 
   const sleeveRef = useRef<HTMLDivElement | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [playlistBusy, setPlaylistBusy] = useState(false)
   const detailKey = activeView === 'playlistDetail' ? selectedPlaylist?.id : selectedAlbum?.id
   const [isReturningFromPlayer] = useState(() => transitionOrigin?.mode === 'flat')
 
@@ -100,15 +127,33 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const coverUrl = isPlaylist ? selectedPlaylist?.coverUrl : selectedAlbum?.coverUrl
   const tracks: Track[] = isPlaylist ? selectedPlaylistTracks : selectedAlbum?.tracks ?? []
   const loading = isPlaylist ? selectedPlaylistLoading : selectedAlbumLoading
+  const playlistEditable = Boolean(
+    isPlaylist && selectedPlaylist && (selectedPlaylist.isVinylPlaylist || selectedPlaylist.canEdit)
+  )
+  const playlistReadOnly = Boolean(isPlaylist && selectedPlaylist && !playlistEditable)
 
+  const albumIncomplete = Boolean(!isPlaylist && selectedAlbum && selectedAlbum.tracklistComplete === false)
   const metaLine = isPlaylist
-    ? __tTpl("{0} tracks total", [tracks.length])
+    ? [
+        __tTpl("{0} tracks total", [tracks.length]),
+        selectedPlaylist?.isVinylPlaylist
+          ? __t("Vinyl playlist · all sources")
+          : selectedPlaylist?.canEdit
+            ? __t("Editable in the music service")
+            : __t("Read-only playlist")
+      ]
+        .filter(Boolean)
+        .join(' · ')
     : [
         selectedAlbum?.genre,
         selectedAlbum?.year,
-        selectedAlbum && selectedAlbum.totalPlayCount > 0
-          ? __tTpl("Played {0} times in total", [selectedAlbum.totalPlayCount])
-          : __tTpl("{0} tracks total", [tracks.length])
+        albumIncomplete
+          ? __t("Available tracks from your library")
+          : selectedAlbum && selectedAlbum.totalPlayCount > 0
+            ? __tTpl("Played {0} times in total", [selectedAlbum.totalPlayCount])
+            : selectedAlbum
+              ? __tTpl("{0} tracks total", [selectedAlbum.trackCount || tracks.length])
+              : ''
       ]
         .filter(Boolean)
         .join(' · ')
@@ -156,17 +201,69 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
         {/* Right Info + Play / Shuffle + Tracklist */}
         <div className={`detail-right ${isReturningFromPlayer ? 'from-player' : ''}`}>
           <div style={{ textAlign: 'center', marginBottom: 4 }}>
-            <h1
-              style={{
-                fontSize: 28,
-                fontWeight: 700,
-                letterSpacing: '-0.01em',
-                lineHeight: 1.22,
-                marginBottom: 6
-              }}
-            >
-              {title}
-            </h1>
+            {isPlaylist && editingTitle ? (
+              <form
+                className="playlist-title-edit"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (!titleDraft.trim() || playlistBusy) return
+                  setPlaylistBusy(true)
+                  const ok = await renameSelectedPlaylist(titleDraft.trim())
+                  setPlaylistBusy(false)
+                  if (ok) setEditingTitle(false)
+                }}
+              >
+                <input
+                  autoFocus
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  maxLength={120}
+                  aria-label={__t("Playlist name")}
+                />
+                <button type="submit" disabled={!titleDraft.trim() || playlistBusy} title={__t("Save")}>
+                  {playlistBusy ? <Loader2 size={15} className="spin-icon" /> : <Check size={16} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTitle(false)
+                    setTitleDraft('')
+                  }}
+                  title={__t("Cancel")}
+                >
+                  <X size={16} />
+                </button>
+              </form>
+            ) : (
+              <div className="playlist-title-row">
+                <h1
+                  style={{
+                    fontSize: 28,
+                    fontWeight: 700,
+                    letterSpacing: '-0.01em',
+                    lineHeight: 1.22,
+                    marginBottom: 6
+                  }}
+                >
+                  {title}
+                </h1>
+                {playlistEditable && (
+                  <button
+                    type="button"
+                    className="playlist-title-tool"
+                    onClick={() => {
+                      setTitleDraft(title)
+                      setEditingTitle(true)
+                      setConfirmDelete(false)
+                    }}
+                    title={__t("Rename playlist")}
+                    aria-label={__t("Rename playlist")}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                )}
+              </div>
+            )}
             {!isPlaylist && selectedAlbum ? (
               <div
                 style={{
@@ -207,6 +304,11 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                 {metaLine}
               </div>
             )}
+            {albumIncomplete && (
+              <div className="album-incomplete-note">
+                {__t("This source does not provide the full track list. Showing the tracks available in your library.")}
+              </div>
+            )}
           </div>
 
           <div className="detail-actions">
@@ -236,7 +338,75 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                 <Dices size={15} />
                 {__t("Travel across albums")}</button>
             )}
+            {isPlaylist && selectedPlaylist && playlistEditable && (
+              <>
+                <button
+                  className="detail-action-pill playlist-edit-pill"
+                  onClick={() => openPlaylistTracksPicker(selectedPlaylist)}
+                >
+                  <Plus size={15} />
+                  {__t("Add tracks")}
+                </button>
+                <button
+                  className={`detail-action-pill playlist-delete-pill ${confirmDelete ? 'is-confirming' : ''}`}
+                  onClick={() => setConfirmDelete((v) => !v)}
+                  title={__t("Delete playlist")}
+                >
+                  <Trash2 size={15} />
+                  {__t("Delete")}
+                </button>
+              </>
+            )}
+            {isPlaylist && selectedPlaylist && playlistReadOnly && (
+              <button
+                className="detail-action-pill playlist-copy-pill"
+                onClick={() => void copySelectedPlaylistToVinyl()}
+                title={__t("Save an editable copy as a Vinyl playlist. The original stays unchanged.")}
+              >
+                <Copy size={15} />
+                {__t("Save a copy to Vinyl")}
+              </button>
+            )}
           </div>
+
+          {isPlaylist && selectedPlaylist && playlistReadOnly && (
+            <div className="playlist-readonly-note">
+              <Lock size={13} />
+              <span>
+                {__t("This playlist is read-only because the service does not allow editing it. Save a Vinyl copy to add, remove and reorder tracks across any sources.")}
+              </span>
+            </div>
+          )}
+
+          {isPlaylist && selectedPlaylist && confirmDelete && (
+            <div className="playlist-delete-confirm">
+              <span>
+                {selectedPlaylist.isVinylPlaylist
+                  ? __t("Delete this Vinyl playlist? Tracks stay in your library.")
+                  : __tTpl("Delete playlist “{0}” in the music service? This cannot be undone.", [selectedPlaylist.title])}
+              </span>
+              <button
+                type="button"
+                className="playlist-delete-confirm-yes"
+                disabled={playlistBusy}
+                onClick={async () => {
+                  setPlaylistBusy(true)
+                  await deleteSelectedPlaylist()
+                  setPlaylistBusy(false)
+                }}
+              >
+                {playlistBusy ? <Loader2 size={13} className="spin-icon" /> : <Trash2 size={13} />}
+                {__t("Delete playlist")}
+              </button>
+              <button
+                type="button"
+                className="playlist-delete-confirm-no"
+                onClick={() => setConfirmDelete(false)}
+              >
+                {__t("Cancel")}
+              </button>
+            </div>
+          )}
 
           {loading ? (
             <div
@@ -329,6 +499,61 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                     </div>
 
                     <div className="detail-track-actions">
+                      {isPlaylist && playlistEditable && (
+                        <>
+                          <button
+                            type="button"
+                            className="detail-track-action-btn playlist-track-move"
+                            disabled={idx === 0 || playlistBusy}
+                            onClick={async (e) => {
+                              e.stopPropagation()
+                              setPlaylistBusy(true)
+                              await moveTrackInSelectedPlaylist(track, -1)
+                              setPlaylistBusy(false)
+                            }}
+                            title={__t("Move up")}
+                            aria-label={__tTpl("Move {0} up", [track.title])}
+                            style={{ color: subTextColor, opacity: idx === 0 ? 0.28 : undefined }}
+                          >
+                            <ArrowUp size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="detail-track-action-btn playlist-track-move"
+                            disabled={idx === tracks.length - 1 || playlistBusy}
+                            onClick={async (e) => {
+                              e.stopPropagation()
+                              setPlaylistBusy(true)
+                              await moveTrackInSelectedPlaylist(track, 1)
+                              setPlaylistBusy(false)
+                            }}
+                            title={__t("Move down")}
+                            aria-label={__tTpl("Move {0} down", [track.title])}
+                            style={{
+                              color: subTextColor,
+                              opacity: idx === tracks.length - 1 ? 0.28 : undefined
+                            }}
+                          >
+                            <ArrowDown size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="detail-track-action-btn playlist-track-remove"
+                            disabled={playlistBusy}
+                            onClick={async (e) => {
+                              e.stopPropagation()
+                              setPlaylistBusy(true)
+                              await removeTrackFromSelectedPlaylist(track)
+                              setPlaylistBusy(false)
+                            }}
+                            title={__t("Remove from playlist")}
+                            aria-label={__tTpl("Remove {0} from playlist", [track.title])}
+                            style={{ color: subTextColor }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         className="detail-track-action-btn"

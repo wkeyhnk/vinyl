@@ -62,4 +62,57 @@ describe('VinylDatabase (sql.js)', () => {
     expect(db2.getSettings().lastSource).toBe('yandex')
     db2.close()
   })
+
+  it('stores, deduplicates, reorders and deletes Vinyl-owned cross-source playlists', async () => {
+    const dbPath = makeTempDbPath()
+    const db = new VinylDatabase(dbPath)
+    await db.init()
+
+    const playlist = db.createVinylPlaylist('vinyl-pl-test', 'Road trip')
+    expect(playlist.isVinylPlaylist).toBe(true)
+    expect(playlist.canEdit).toBe(true)
+
+    const yandexTrack = {
+      id: 'y-1',
+      source: 'yandex' as const,
+      title: 'Runaway',
+      artist: 'AURORA',
+      albumId: 'ya-album',
+      albumTitle: 'All My Demons',
+      duration: 200
+    }
+    const vkTrack = {
+      ...yandexTrack,
+      id: 'v-1',
+      source: 'vk' as const
+    }
+    const otherTrack = {
+      ...yandexTrack,
+      id: 'y-2',
+      title: 'Cure For Me',
+      duration: 190
+    }
+
+    expect(db.addTrackToVinylPlaylist('vinyl-pl-test', yandexTrack).ok).toBe(true)
+    expect(db.addTrackToVinylPlaylist('vinyl-pl-test', vkTrack).alreadyExists).toBe(true)
+    expect(db.addTrackToVinylPlaylist('vinyl-pl-test', otherTrack).ok).toBe(true)
+    expect(db.getVinylPlaylistTracks('vinyl-pl-test').map((t) => t.id)).toEqual(['y-1', 'y-2'])
+    expect(db.getVinylPlaylist('vinyl-pl-test')?.trackCount).toBe(2)
+
+    expect(db.moveTrackInVinylPlaylist('vinyl-pl-test', 1, 0)).toBe(true)
+    expect(db.getVinylPlaylistTracks('vinyl-pl-test').map((t) => t.id)).toEqual(['y-2', 'y-1'])
+
+    expect(db.removeTrackFromVinylPlaylist('vinyl-pl-test', 'yandex', 'y-2')?.trackCount).toBe(1)
+    expect(db.renameVinylPlaylist('vinyl-pl-test', 'Late drive')?.title).toBe('Late drive')
+    db.flushSync()
+    db.close()
+
+    const reopened = new VinylDatabase(dbPath)
+    await reopened.init()
+    expect(reopened.listVinylPlaylists()).toHaveLength(1)
+    expect(reopened.getVinylPlaylistTracks('vinyl-pl-test').map((t) => t.id)).toEqual(['y-1'])
+    reopened.deleteVinylPlaylist('vinyl-pl-test')
+    expect(reopened.listVinylPlaylists()).toHaveLength(0)
+    reopened.close()
+  })
 })

@@ -13,7 +13,9 @@ import {
   Repeat1,
   Shuffle,
   SkipBack,
-  SkipForward
+  SkipForward,
+  Volume2,
+  VolumeX
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -91,6 +93,12 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const isPlaying = useAppStore((s) => s.isPlaying)
   const currentTime = useAppStore((s) => s.currentTime)
   const duration = useAppStore((s) => s.duration)
+  const volume = useAppStore((s) => s.volume)
+  const setVolume = useAppStore((s) => s.setVolume)
+  const lastNonZeroVolumeRef = useRef(volume > 0 ? volume : 0.4)
+  useEffect(() => {
+    if (volume > 0) lastNonZeroVolumeRef.current = volume
+  }, [volume])
   const shuffle = useAppStore((s) => s.shuffle)
   const repeatMode = useAppStore((s) => s.repeatMode)
   const showQueueDrawer = useAppStore((s) => s.showQueueDrawer)
@@ -110,6 +118,23 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
 
   const isPlayerView = activeView === 'player'
   const isCollageView = activeView === 'collage'
+  const capsuleVolumeRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (isPlayerView) return
+    const el = capsuleVolumeRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const state = useAppStore.getState()
+      const next = Math.max(0, Math.min(1, Number((state.volume + (e.deltaY < 0 ? 0.05 : -0.05)).toFixed(2))))
+      if (next > 0) lastNonZeroVolumeRef.current = next
+      state.setVolume(next)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [isPlayerView, activeView, currentTrack?.id])
 
   // ---- Non-player standard capsule width tracking ----
   const innerRef = useRef<HTMLDivElement | null>(null)
@@ -446,6 +471,33 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         </div>
 
         <div className="capsule-divider" />
+
+        <div
+          ref={capsuleVolumeRef}
+          className="capsule-volume"
+          title={__tTpl("Volume: {0}%", [Math.round(volume * 100)])}
+        >
+          <button
+            type="button"
+            className="capsule-side-btn capsule-volume-btn"
+            onClick={() => setVolume(volume > 0 ? 0 : lastNonZeroVolumeRef.current || 0.4)}
+            title={volume === 0 ? __t("Restore volume") : __t("Mute")}
+            aria-label={volume === 0 ? __t("Restore volume") : __t("Mute")}
+          >
+            {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={volume}
+            onChange={(e) => setVolume(Number(e.target.value))}
+            className="capsule-volume-slider"
+            style={{ '--vol': `${Math.round(volume * 100)}%` } as React.CSSProperties}
+            aria-label={__t("Master volume")}
+          />
+        </div>
 
         <button
           className={`capsule-side-btn ${showQueueDrawer ? 'active' : ''}`}

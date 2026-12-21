@@ -66,6 +66,7 @@ export const SettingsDrawer: React.FC = () => {
   const setVinylMaterial = useAppStore((s) => s.setVinylMaterial)
   const previewSettings = useAppStore((s) => s.previewSettings)
   const updateSettings = useAppStore((s) => s.updateSettings)
+  const replayOnboarding = useAppStore((s) => s.replayOnboarding)
   const showToast = useAppStore((s) => s.showToast)
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
@@ -1089,6 +1090,14 @@ export const SettingsDrawer: React.FC = () => {
         {/* 7. About & Version Info */}
         <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <h4 className="settings-section-title">{__t("Version information")}</h4>
+          <button
+            type="button"
+            className="secondary-pill-btn settings-replay-onboarding"
+            onClick={() => void replayOnboarding()}
+          >
+            <Sparkles size={14} />
+            {__t("Replay setup")}
+          </button>
           <div className="settings-list-card settings-version-card">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>

@@ -16,6 +16,7 @@ import type {
 import { createHmac } from 'crypto'
 import { streamProxy } from '../protocol/streamProxy'
 import { parseLrc } from '../../shared/lrcParser'
+import { buildRankedAlbumShelf } from '../domain/albumAggregator'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
@@ -72,6 +73,7 @@ function mapAlbum(raw: any): Album {
     year: raw?.year ? Number(raw.year) : undefined,
     genre: Array.isArray(raw?.genre) ? String(raw.genre[0] ?? '') : raw?.genre ? String(raw.genre) : undefined,
     trackCount: Number(raw?.trackCount ?? 0),
+    isSingle: raw?.type === 'single' || raw?.metaType === 'single',
     extra: { coverUri: String(raw?.coverUri ?? '') }
   })
 }
@@ -87,7 +89,8 @@ function mapPlaylist(raw: any): Playlist {
     creator: String(owner.name ?? owner.login ?? 'Yandex Music'),
     description: raw?.description ? String(raw.description) : undefined,
     coverUrl: coverUrl(raw?.cover?.uri ?? raw?.coverUri),
-    trackCount: Number(raw?.trackCount ?? 0)
+    trackCount: Number(raw?.trackCount ?? 0),
+    extra: { kind: String(kind), uid: String(uid) }
   }
 }
 
@@ -127,6 +130,75 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       : []
     const qs = params ? `?${new URLSearchParams(query).toString()}` : ''
     return fetchJson(`${API}${path}${qs}`, { headers: this.headers() }, 20000)
+  }
+
+  private async apiPostForm(path: string, form: Record<string, string | number>): Promise<any> {
+    try {
+      const body = new URLSearchParams(
+        Object.entries(form).map(([k, v]) => [k, String(v)] as [string, string])
+      ).toString()
+      const res = await fetch(`${API}${path}`, {
+        method: 'POST',
+        headers: {
+          ...this.headers(),
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body
+      })
+      if (!res.ok) return null
+      const text = await res.text().catch(() => '')
+      if (!text) return { result: 'ok' }
+      try {
+        return JSON.parse(text)
+      } catch {
+        return { result: text }
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private async ownedPlaylistRaw(
+    playlist: Playlist
+  ): Promise<{ uid: string; kind: string; revision: number; tracks: Array<{ id: string; albumId: string }>; raw: any } | null> {
+    if (playlist.source !== 'yandex') return null
+    const [uid, kind] = playlist.id.split(':')
+    if (!uid || !kind) return null
+    const res = await this.api(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
+    const result = res?.result
+    const data = result?.playlist ?? result
+    if (!data) return null
+    const rawTracks = Array.isArray(data.tracks) ? data.tracks : []
+    const tracks: Array<{ id: string; albumId: string }> = []
+    for (const item of rawTracks) {
+      const t = item?.track ?? item
+      const id = String(t?.realId ?? t?.id ?? t?.trackId ?? '')
+      if (!id) continue
+      const albumRaw = Array.isArray(t?.albums) ? t.albums[0] : t?.album
+      const albumId = String(albumRaw?.id ?? t?.albumId ?? '')
+      tracks.push({ id, albumId })
+    }
+    return {
+      uid: String(uid),
+      kind: String(kind),
+      revision: Number(data.revision ?? 1),
+      tracks,
+      raw: data
+    }
+  }
+
+  private async changePlaylist(
+    playlist: Playlist,
+    diff: Array<Record<string, unknown>>,
+    revision?: number
+  ): Promise<any> {
+    const [uid, kind] = playlist.id.split(':')
+    if (!uid || !kind) return null
+    return this.apiPostForm(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}/change`, {
+      kind,
+      revision: revision ?? 1,
+      diff: JSON.stringify(diff)
+    })
   }
 
   private async apiRetry(
@@ -341,41 +413,120 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       }
     }
 
-    if (tracks.length > 0) return shelfFromTracks('yandex', tracks)
-
     // Fallback: if likes could not be loaded, build the shelf from the chart.
-    try {
-      const feed = await this.getExploreFeed()
-      const fallbackTracks = feed?.guessYouLike?.length ? feed.guessYouLike : feed?.daily30 ?? []
-      if (fallbackTracks.length > 0) return shelfFromTracks('yandex', fallbackTracks)
-    } catch {
-      // ignore and try playlists below
+    if (tracks.length === 0) {
+      try {
+        const feed = await this.getExploreFeed()
+        const fallbackTracks = feed?.guessYouLike?.length ? feed.guessYouLike : feed?.daily30 ?? []
+        for (const t of fallbackTracks) tracks.push(t)
+      } catch {
+        // ignore and try playlists below
+      }
     }
 
     // Last fallback: tracks from the user's first playlists.
-    try {
-      const playlists = await this.getPlaylists()
-      for (const playlist of playlists.slice(0, 3)) {
-        const [uid, kind] = playlist.id.split(':')
-        if (!uid || !kind) continue
-        const res = await this.apiRetry(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
-        const result = res?.result
-        const playlistData = result?.playlist ?? result
-        const rawTracks = playlistData?.tracks ?? []
-        for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
-          const t = item?.track ?? item
-          if (t?.id) tracks.push(mapTrack(t))
+    if (tracks.length === 0) {
+      try {
+        const playlists = await this.getPlaylists()
+        for (const playlist of playlists.slice(0, 3)) {
+          const [uid, kind] = playlist.id.split(':')
+          if (!uid || !kind) continue
+          const res = await this.apiRetry(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}`, { rich: 'true' })
+          const result = res?.result
+          const playlistData = result?.playlist ?? result
+          const rawTracks = playlistData?.tracks ?? []
+          for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
+            const t = item?.track ?? item
+            if (t?.id) tracks.push(mapTrack(t))
+          }
+          if (tracks.length > 0) break
         }
-        if (tracks.length > 0) return shelfFromTracks('yandex', tracks)
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
     if (tracks.length === 0) {
       throw new Error('Yandex Music albums are temporarily unavailable')
     }
-    return shelfFromTracks('yandex', tracks)
+
+    // Group the library tracks into release buckets, then replace every bucket with the
+    // complete release track list (likes are only a subset of an album, never its size).
+    const likedIds = new Set(tracks.map((t) => t.id))
+    const buckets = new Map<string, { base: Album; tracks: Track[] }>()
+    for (const track of tracks) {
+      const key = track.albumId || `ya-track-${track.id}`
+      let bucket = buckets.get(key)
+      if (!bucket) {
+        bucket = {
+          base: makeAlbum('yandex', {
+            id: track.albumId,
+            title: track.albumTitle || track.title,
+            artist: track.artist,
+            coverUrl: track.coverUrl,
+            year: track.year,
+            genre: track.genre,
+            trackCount: 0,
+            tracklistComplete: false,
+            extra: { yandexAlbum: '1' }
+          }),
+          tracks: []
+        }
+        buckets.set(key, bucket)
+      }
+      bucket.tracks.push(track)
+    }
+
+    const bucketList = [...buckets.values()]
+    const enriched: Array<Album | null> = new Array(bucketList.length).fill(null)
+    let cursor = 0
+    const workers = Array.from({ length: Math.min(5, bucketList.length) }, async () => {
+      while (cursor < bucketList.length) {
+        const idx = cursor++
+        const bucket = bucketList[idx]
+        const id = bucket.base.id
+        if (!id || id.startsWith('ya-track-') || id.startsWith('ya-album-')) continue
+        let detail: Album | null = null
+        try {
+          detail = await this.getAlbumDetail(id)
+        } catch {
+          detail = null
+        }
+        if (detail?.tracks && detail.tracks.length > 0) {
+          enriched[idx] = {
+            ...detail,
+            coverUrl: detail.coverUrl || bucket.base.coverUrl,
+            tracklistComplete: true,
+            isSingle: detail.isSingle === true || detail.tracks.length === 1,
+            tracks: detail.tracks.map((t) => ({
+              ...t,
+              liked: likedIds.has(t.id) || t.liked
+            }))
+          }
+        }
+      }
+    })
+    await Promise.all(workers)
+
+    const albums: Album[] = bucketList.map((bucket, idx) => {
+      const detail = enriched[idx]
+      if (detail) return detail
+      return {
+        ...bucket.base,
+        tracks: bucket.tracks,
+        tracklistComplete: false,
+        trackCount: 0,
+        isSingle: false
+      }
+    })
+
+    const playCountMap = this.ctx.db.getPlayCountMap('yandex')
+    return buildRankedAlbumShelf({
+      source: 'yandex',
+      collectedAlbums: albums,
+      likedTracks: [],
+      playCountMap
+    })
   }
 
   async getPlaylists(): Promise<Playlist[]> {
@@ -383,17 +534,133 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     if (!account) return []
     const res = await this.api(`/users/${account.uid}/playlists/list`)
     const list = Array.isArray(res?.result) ? res.result : []
-    return list.map(mapPlaylist).filter((p: Playlist) => Boolean(p.id))
+    return list
+      .map(mapPlaylist)
+      .filter((p: Playlist, i: number) => {
+        const raw = list[i]
+        if (!p.id) return false
+        p.canEdit = String(raw?.owner?.uid ?? p.id.split(':')[0]) === account.uid && !raw?.collective
+        return true
+      })
   }
 
-  async getAlbumDetail(albumId: string): Promise<Album | null> {
+  async createPlaylist(title: string): Promise<{ ok: boolean; playlist?: Playlist; message?: string }> {
+    const account = await this.resolveAccount()
+    if (!account) return { ok: false, message: 'Yandex Music is not connected' }
+    const res = await this.apiPostForm(`/users/${encodeURIComponent(account.uid)}/playlists/create`, {
+      title: title.trim() || 'New playlist',
+      visibility: 'private'
+    })
+    const raw = res?.result
+    if (!raw?.kind && !raw?.id) return { ok: false, message: 'Could not create the playlist on Yandex Music' }
+    const playlist = mapPlaylist(raw)
+    playlist.canEdit = true
+    return { ok: true, playlist }
+  }
+
+  async addTrackToPlaylist(playlist: Playlist, track: Track) {
+    if (track.source !== 'yandex') {
+      return { ok: false, synced: false, message: 'Only Yandex Music tracks can be added to a Yandex playlist' }
+    }
+    if (!playlist.canEdit) {
+      return { ok: false, synced: false, message: 'This playlist belongs to another user' }
+    }
+    const raw = await this.ownedPlaylistRaw(playlist)
+    if (!raw) return { ok: false, synced: false, message: 'Could not read the playlist' }
+    const trackId = String(track.extra?.yandexId || track.id)
+    if (raw.tracks.some((t) => t.id === trackId)) {
+      return { ok: true, synced: true, alreadyExists: true }
+    }
+    if (!track.albumId) return { ok: false, synced: false, message: 'Track has no album id' }
+    const res = await this.changePlaylist(
+      playlist,
+      [{ op: 'insert', at: raw.tracks.length, tracks: [{ id: trackId, albumId: track.albumId }] }],
+      raw.revision
+    )
+    if (!res) return { ok: false, synced: false, message: 'Yandex Music rejected the playlist change' }
+    return { ok: true, synced: true }
+  }
+
+  async removeTrackFromPlaylist(playlist: Playlist, track: Track) {
+    if (track.source !== 'yandex') {
+      return { ok: false, synced: false, message: 'Only Yandex Music tracks can be removed from a Yandex playlist' }
+    }
+    if (!playlist.canEdit) return { ok: false, synced: false, message: 'This playlist belongs to another user' }
+    const raw = await this.ownedPlaylistRaw(playlist)
+    if (!raw) return { ok: false, synced: false, message: 'Could not read the playlist' }
+    const trackId = String(track.extra?.yandexId || track.id)
+    const index = raw.tracks.findIndex((t) => t.id === trackId)
+    if (index < 0) return { ok: true, synced: true }
+    const res = await this.changePlaylist(playlist, [{ op: 'delete', from: index, to: index }], raw.revision)
+    if (!res) return { ok: false, synced: false, message: 'Yandex Music rejected the playlist change' }
+    return { ok: true, synced: true }
+  }
+
+  async moveTrackInPlaylist(playlist: Playlist, track: Track, direction: -1 | 1) {
+    if (track.source !== 'yandex') return { ok: false, synced: false, message: 'Unsupported track source' }
+    if (!playlist.canEdit) return { ok: false, synced: false, message: 'This playlist belongs to another user' }
+    const raw = await this.ownedPlaylistRaw(playlist)
+    if (!raw) return { ok: false, synced: false, message: 'Could not read the playlist' }
+    const trackId = String(track.extra?.yandexId || track.id)
+    const from = raw.tracks.findIndex((t) => t.id === trackId)
+    const to = from + direction
+    if (from < 0 || to < 0 || to >= raw.tracks.length) return { ok: true, synced: true }
+    const item = raw.tracks[from]
+    const res = await this.changePlaylist(
+      playlist,
+      [
+        { op: 'delete', from, to: from },
+        { op: 'insert', at: to, tracks: [{ id: item.id, albumId: item.albumId }] }
+      ],
+      raw.revision
+    )
+    if (!res) return { ok: false, synced: false, message: 'Yandex Music rejected the playlist change' }
+    return { ok: true, synced: true }
+  }
+
+  async renamePlaylist(playlist: Playlist, title: string) {
+    if (!playlist.canEdit) return { ok: false, synced: false, message: 'This playlist belongs to another user' }
+    const clean = title.trim()
+    if (!clean) return { ok: false, synced: false, message: 'Playlist name is empty' }
+    const [uid, kind] = playlist.id.split(':')
+    const res = await this.apiPostForm(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}/name`, {
+      value: clean
+    })
+    if (!res) return { ok: false, synced: false, message: 'Yandex Music rejected the rename' }
+    return { ok: true, synced: true }
+  }
+
+  async deletePlaylist(playlist: Playlist) {
+    if (!playlist.canEdit) return { ok: false, synced: false, message: 'This playlist belongs to another user' }
+    const [uid, kind] = playlist.id.split(':')
+    const res = await this.apiPostForm(`/users/${encodeURIComponent(uid)}/playlists/${encodeURIComponent(kind)}/delete`, {})
+    if (!res) return { ok: false, synced: false, message: 'Yandex Music rejected deleting the playlist' }
+    return { ok: true, synced: true }
+  }
+
+  async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
+    if (!albumId) return hintAlbum ?? null
+    const cacheKey = `yandex:album:v2:${albumId}`
+    const cached = this.ctx.db.getJsonCache<Album>(cacheKey)
+    const fresh = cached && Date.now() - cached.updatedAt < 12 * 60 * 60 * 1000
+    if (fresh && cached.value.tracks && cached.value.tracks.length > 0) {
+      return { ...cached.value, tracklistComplete: true }
+    }
     const res = await this.api(`/albums/${encodeURIComponent(albumId)}/with-tracks`)
     const raw = res?.result
-    if (!raw?.id) return null
+    if (!raw?.id) return cached?.value ?? hintAlbum ?? null
     const volumes = Array.isArray(raw.volumes) ? raw.volumes.flat() : []
     const tracks: Track[] = volumes.filter((t: any) => t?.id).map(mapTrack)
     const album = mapAlbum(raw)
-    return { ...album, trackCount: tracks.length || album.trackCount, tracks }
+    const full: Album = {
+      ...album,
+      trackCount: tracks.length || album.trackCount,
+      tracklistComplete: tracks.length > 0,
+      isSingle: album.isSingle === true || tracks.length === 1,
+      tracks
+    }
+    if (tracks.length > 0) this.ctx.db.setJsonCache(cacheKey, full)
+    return full
   }
 
   async getPlaylistTracks(playlistId: string): Promise<Track[]> {

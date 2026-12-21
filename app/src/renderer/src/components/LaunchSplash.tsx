@@ -176,7 +176,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onEntered }) => {
         <div className="launch-brand-block">
           <h1 className="launch-wordmark">VINYL</h1>
           <div className="launch-divider" aria-hidden="true" />
-          <p className="launch-tagline">{__t("ANALOG SOUL · HIGH-FIDELITY AUDIO")}</p>
+          <p className="launch-tagline">{__t("Welcome to Vinyl")}</p>
         </div>
 
         {/* Liquid Glass Entrance Trigger (appears after intro choreography) */}

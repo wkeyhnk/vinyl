@@ -18,6 +18,7 @@ import {
   X
 } from 'lucide-react'
 import type { CustomSourceProtocol, DeviceLoginSession, MusicSource, OnlineSource } from '../../../shared/types'
+import { ALL_ONLINE_SOURCES } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SOURCE_META } from './SourceSwitcherBar'
 import { SourceLogo } from './SourceLogo'
@@ -36,7 +37,6 @@ const ANON_SOURCES: OnlineSource[] = ['youtube', 'soundcloud']
 
 export const AuthModal: React.FC = () => {
   const showSourceHub = useAppStore((s) => s.showSourceHub)
-  const isFirstRunLogin = useAppStore((s) => s.isFirstRunLogin)
   const selectedSource = useAppStore((s) => s.sourceHubTab)
   const activeSource = useAppStore((s) => s.activeSource)
   const authStatuses = useAppStore((s) => s.authStatuses)
@@ -119,8 +119,13 @@ export const AuthModal: React.FC = () => {
 
   const activateAndRefresh = async (src: MusicSource) => {
     try {
-      if (src !== activeSource) await setActiveSource(src)
-      else await refreshSource(src)
+      if (activeSource === 'all') {
+        await Promise.all([refreshSource(src), refreshSource('all')])
+      } else if (src !== activeSource) {
+        await setActiveSource(src)
+      } else {
+        await refreshSource(src)
+      }
     } catch {
       // ignore
     }
@@ -272,6 +277,12 @@ export const AuthModal: React.FC = () => {
   }
 
   const showCustomForm = isCustom && (!isLoggedIn || editingCustom)
+  const profileLimit = 5
+  const connectedProfiles = ALL_ONLINE_SOURCES.filter(
+    (src) => src !== 'custom' && Boolean(authStatuses[src]?.loggedIn)
+  ).length
+  const connectedTotal = ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)).length +
+    (localFolders.length > 0 ? 1 : 0)
 
   if (!showSourceHub) return null
 
@@ -283,12 +294,29 @@ export const AuthModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <aside className="source-hub-sidebar">
-          {isFirstRunLogin ? (
-            <div className="source-hub-welcome-brand">
-              <div className="source-hub-welcome-sub">{__t("Choose a music source")}</div>
-            </div>
-          ) : (
-            <div className="source-hub-sidebar-eyebrow">{__t("Audio sources")}</div>
+          <div className="source-hub-sidebar-eyebrow">{__t("Audio sources")}</div>
+
+          {connectedTotal > 0 && (
+            <button
+              type="button"
+              className={`source-hub-nav-item source-hub-nav-all ${activeSource === 'all' ? 'selected' : ''}`}
+              onClick={() => {
+                closeSourceHub()
+                void setActiveSource('all')
+              }}
+            >
+              {activeSource === 'all' && (
+                <span className="source-hub-nav-accent" style={{ background: 'linear-gradient(135deg,#f5c46b,#8a6bff)' }} aria-hidden="true" />
+              )}
+              <span className="source-hub-nav-all-icon"><Disc3 size={17} /></span>
+              <div className="source-hub-nav-text">
+                <div className="source-hub-nav-title">{__t("All sources")}</div>
+                <div className="source-hub-nav-sub connected">
+                  <span className="source-hub-green-dot on" />
+                  <span>{__tTpl("{0} connected sources", [connectedTotal])}</span>
+                </div>
+              </div>
+            </button>
           )}
 
           {ORDERED_SOURCES.map((src) => {
@@ -330,13 +358,9 @@ export const AuthModal: React.FC = () => {
           })}
 
           <div className="source-hub-sidebar-footer">
-            {isFirstRunLogin ? (
-              <button type="button" className="source-hub-skip-btn" onClick={closeSourceHub}>
-                {__t("Skip it for now and enter the main interface.")}
-              </button>
-            ) : (
-              <span>VINYL</span>
-            )}
+            <span className="source-hub-slot-counter">
+              {__t("Online profiles:")} {connectedProfiles} / {profileLimit}
+            </span>
           </div>
         </aside>
 

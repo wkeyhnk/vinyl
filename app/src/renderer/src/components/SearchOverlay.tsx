@@ -5,6 +5,7 @@ import type { MusicSource, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
+import { SourceLogo } from './SourceLogo'
 
 function splitSearchArtists(
   artistText: string,
@@ -102,6 +103,10 @@ export const SearchOverlay: React.FC = () => {
   const tracks = searchResult?.tracks ?? []
   const albums = searchResult?.albums ?? []
   const tabIndex = tab === 'tracks' ? 0 : 1
+  const spaceLabel = activeSource === 'all' ? __t("All sources") : SOURCE_LABELS[activeSource]
+  const failedLabels = (searchResult?.failedSources ?? [])
+    .map((src) => SOURCE_LABELS[src])
+    .filter(Boolean)
 
   const counts: Record<SearchTab, number> = {
     tracks: tracks.length,
@@ -131,7 +136,11 @@ export const SearchOverlay: React.FC = () => {
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={__tTpl("Explore singles and vinyl albums on {0}...", [SOURCE_LABELS[activeSource]])}
+            placeholder={
+              activeSource === 'all'
+                ? __t("Search tracks and albums across all connected sources...")
+                : __tTpl("Explore singles and vinyl albums on {0}...", [spaceLabel])
+            }
             className="vsearch-input"
             aria-label={__t("Search keywords")}
           />
@@ -148,7 +157,10 @@ export const SearchOverlay: React.FC = () => {
               <X size={14} />
             </button>
           )}
-          <span className="vsearch-source-chip">{SOURCE_LABELS[activeSource]}</span>
+          <span className="vsearch-source-chip">
+            {activeSource === 'all' && <Disc3 size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />}
+            {spaceLabel}
+          </span>
           <button
             type="button"
             className="vsearch-esc-chip"
@@ -195,7 +207,7 @@ export const SearchOverlay: React.FC = () => {
             <div className="vsearch-skeleton-wrap">
               <div className="vsearch-loading-badge">
                 <Disc3 size={18} className="dock-mini-cover spinning" />
-                <span>{__t("Retrieving")}{" "}{SOURCE_LABELS[activeSource]} {" "}{__t("Music library...")}</span>
+                <span>{__t("Retrieving")}{" "}{spaceLabel} {" "}{__t("Music library...")}</span>
               </div>
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
@@ -211,7 +223,17 @@ export const SearchOverlay: React.FC = () => {
                 <Disc3 size={34} strokeWidth={1.35} />
               </div>
               <h4>{__t("Enter keywords and press Enter to explore immediately")}</h4>
-              <p>{__t("Supported in \"")}{SOURCE_LABELS[activeSource]}{__t("\"Spatial search for singles and complete albums")}</p>
+              <p>
+                {activeSource === 'all' ? (
+                  __t("One merged result list: every service that has the track shows its logo on the right.")
+                ) : (
+                  <>
+                    {__t("Supported in \"")}
+                    {spaceLabel}
+                    {__t("\"Spatial search for singles and complete albums")}
+                  </>
+                )}
+              </p>
             </div>
           ) : (
             <div className="vsearch-panes-viewport">
@@ -224,9 +246,18 @@ export const SearchOverlay: React.FC = () => {
                   {tracks.length === 0 ? (
                     <div className="vsearch-empty-pane">{__t("No related singles found")}</div>
                   ) : (
+                    <>
+                    {activeSource === 'all' && failedLabels.length > 0 && (
+                      <div className="vsearch-partial-note">
+                        {__t("Some sources did not respond:")} {failedLabels.join(', ')}
+                      </div>
+                    )}
                     <div className="vsearch-track-list">
                       {tracks.map((track, idx) => {
                         const trackArtists = getTrackArtists(track)
+                        const availability = track.availability?.length
+                          ? track.availability
+                          : [{ source: track.source, track }]
                         return (
                           <div
                             key={`${track.id}-${idx}`}
@@ -285,10 +316,34 @@ export const SearchOverlay: React.FC = () => {
                             <span className="vsearch-track-dur">
                               {formatDuration(track.duration)}
                             </span>
+                            <div
+                              className="vsearch-track-sources"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {availability.map((av) => (
+                                <button
+                                  key={`${av.source}-${av.track.id}`}
+                                  type="button"
+                                  className="vsearch-source-badge"
+                                  title={__tTpl("Play from {0}", [SOURCE_LABELS[av.source]])}
+                                  aria-label={__tTpl("Play from {0}", [SOURCE_LABELS[av.source]])}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    const altQueue = tracks.map((t, i) =>
+                                      i === idx ? av.track : t
+                                    )
+                                    void playTrackList(altQueue, idx, detailAutoOpenPlayer)
+                                  }}
+                                >
+                                  <SourceLogo source={av.source} className="vsearch-source-logo" />
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         )
                       })}
                     </div>
+                    </>
                   )}
                 </div>
 

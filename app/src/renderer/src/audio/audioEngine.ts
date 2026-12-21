@@ -78,7 +78,7 @@ export class VinylAudioEngine {
   private crackleFilter: BiquadFilterNode | null = null
   private crackleSource: AudioBufferSourceNode | null = null
   private crackleBuffer: AudioBuffer | null = null
-  private masterVolume = 0.85
+  private masterVolume = 0.4
   private sleepFadeMultiplier = 1
   private crossfadeCleanupTimer: ReturnType<typeof setTimeout> | null = null
   private crossfadeTriggeredForCurrent = false
@@ -329,6 +329,38 @@ export class VinylAudioEngine {
       }
     }
     this.syncMasterGain()
+  }
+
+  private prepareFadeInDeck(deck: DeckNodes): void {
+    if (deck.gain && this.ctx) {
+      const now = this.ctx.currentTime
+      const gain = deck.gain.gain
+      gain.cancelScheduledValues(now)
+      gain.setValueAtTime(0.0001, now)
+      return
+    }
+    deck.audio.volume = 0
+  }
+
+  private finishFadeInDeck(deck: DeckNodes, durationSec = 0.32): void {
+    if (deck.gain && this.ctx) {
+      const now = this.ctx.currentTime
+      const gain = deck.gain.gain
+      gain.cancelScheduledValues(now)
+      gain.setValueAtTime(0.0001, now)
+      gain.linearRampToValueAtTime(1, now + durationSec)
+      return
+    }
+    const audio = deck.audio
+    const startedAt = performance.now()
+    const step = () => {
+      if (this.activeDeck !== deck || this.clipSuppressed) return
+      const progress = Math.min(1, (performance.now() - startedAt) / (durationSec * 1000))
+      const effective = Math.max(0, Math.min(1, this.masterVolume * this.sleepFadeMultiplier))
+      audio.volume = effective * progress
+      if (progress < 1) requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
   }
 
   private syncMasterGain(): void {
@@ -648,7 +680,10 @@ export class VinylAudioEngine {
           // ignore
         }
       }
+      // Soft-start every new track so the first audible sample never blasts at full gain.
+      this.prepareFadeInDeck(incomingDeck)
       await incomingDeck.audio.play()
+      this.finishFadeInDeck(incomingDeck, 0.32)
     }
   }
 

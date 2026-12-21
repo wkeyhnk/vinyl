@@ -44,9 +44,10 @@ const WINDOW_RADIUS = 8
 
 const SHELF_TAB_INDEX: Record<ShelfTab, number> = {
   albums: 0,
-  playlists: 1,
-  colorwheel: 2,
-  explore: 3
+  singles: 1,
+  playlists: 2,
+  colorwheel: 3,
+  explore: 4
 }
 
 const SOURCE_TITLES: Record<OnlineSource, string> = {
@@ -1247,16 +1248,16 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const setShelfScrollLeft = useAppStore((s) => s.setShelfScrollLeft)
 
   const setShelfTab = useAppStore((s) => s.setShelfTab)
-  const toggleExpandHiddenAlbums = useAppStore((s) => s.toggleExpandHiddenAlbums)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
   const openPlaylist = useAppStore((s) => s.openPlaylist)
   const openSearchView = useAppStore((s) => s.openSearchView)
   const openCollageView = useAppStore((s) => s.openCollageView)
+  const openSourceHub = useAppStore((s) => s.openSourceHub)
   const pickAndAddLocalFolder = useAppStore((s) => s.pickAndAddLocalFolder)
   const refreshSource = useAppStore((s) => s.refreshSource)
   const setAuthModalSource = useAppStore((s) => s.setAuthModalSource)
-  const createLocalPlaylist = useAppStore((s) => s.createLocalPlaylist)
+  const createVinylPlaylist = useAppStore((s) => s.createVinylPlaylist)
   const playTrackList = useAppStore((s) => s.playTrackList)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const showToast = useAppStore((s) => s.showToast)
@@ -1268,6 +1269,14 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const [albumRouletteActive, setAlbumRouletteActive] = useState(false)
   const [tabPalettes, setTabPalettes] = useState<Record<ShelfTab, PaletteTheme>>(() => ({
     albums: shelfReturnOrigin?.palette ?? (currentTrack ? playerPalette : DEFAULT_PALETTE),
+    singles: {
+      ...DEFAULT_PALETTE,
+      bgPrimary: '#2c2a44',
+      bgSecondary: '#171727',
+      bgTertiary: '#0c0c16',
+      accent: '#f5c46b',
+      meshColors: ['#3c3566', '#1c1b33', '#8a6b4a', '#111022', '#f5c46b']
+    },
     playlists: {
       ...DEFAULT_PALETTE,
       bgPrimary: '#1e2742',
@@ -1325,9 +1334,9 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const displayedAlbums: Album[] = useMemo(() => {
     const shelf = space.shelf
     if (!shelf) return []
-    const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
-    return space.expandedHiddenAlbums ? allAlbums : allAlbums.slice(0, shelf.maxDefaultCount)
-  }, [space.shelf, space.expandedHiddenAlbums])
+    // No 30-album cap any more: the shelf always exposes the full album list.
+    return [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
+  }, [space.shelf])
 
   const albumFlowItems: CoverFlowItem[] = useMemo(
     () =>
@@ -1344,12 +1353,25 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     [displayedAlbums]
   )
 
+  const singleFlowItems: CoverFlowItem[] = useMemo(
+    () =>
+      (space.shelf?.singles ?? []).map((a) => ({
+        id: `single-${a.id}`,
+        title: a.title,
+        subtitle: a.artist,
+        meta: [a.year ? String(a.year) : '', __t("Single release")].filter(Boolean).join(' · '),
+        coverUrl: a.coverUrl,
+        album: { ...a, isSingle: true }
+      })),
+    [space.shelf?.singles]
+  )
+
   const playlistFlowItems: CoverFlowItem[] = useMemo(
     () =>
       space.playlists.map((p) => ({
         id: p.id,
         title: p.title,
-        subtitle: p.creator || __t("Featured playlist"),
+        subtitle: p.isVinylPlaylist ? __t("Vinyl playlist") : p.creator || __t("Featured playlist"),
         meta: p.trackCount > 0 ? __tTpl("{0} tracks", [p.trackCount]) : undefined,
         coverUrl: p.coverUrl,
         playlist: p
@@ -1357,13 +1379,18 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     [space.playlists]
   )
 
-  // Independent per-tab ambient palette extraction so each of the 4 tabs keeps its own preserved color
-  const latestAuraUrlByTabRef = useRef<{ albums: string | null; playlists: string | null }>({
+  // Independent per-tab ambient palette extraction so each tab keeps its own preserved color
+  const latestAuraUrlByTabRef = useRef<{
+    albums: string | null
+    singles: string | null
+    playlists: string | null
+  }>({
     albums: null,
+    singles: null,
     playlists: null
   })
   const updateTabPaletteFromCover = useCallback(
-    (tab: 'albums' | 'playlists', item: CoverFlowItem | null) => {
+    (tab: 'albums' | 'singles' | 'playlists', item: CoverFlowItem | null) => {
       const url = item?.coverUrl
       if (!url) return
       latestAuraUrlByTabRef.current[tab] = url
@@ -1387,6 +1414,10 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   )
   const handleAlbumFocusItemChange = useCallback(
     (item: CoverFlowItem | null) => updateTabPaletteFromCover('albums', item),
+    [updateTabPaletteFromCover]
+  )
+  const handleSingleFocusItemChange = useCallback(
+    (item: CoverFlowItem | null) => updateTabPaletteFromCover('singles', item),
     [updateTabPaletteFromCover]
   )
   const handlePlaylistFocusItemChange = useCallback(
@@ -1440,7 +1471,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
           return
         }
         let tracks = item.album.tracks
-        if ((!tracks || tracks.length === 0) && window.vinylAPI) {
+        if ((!tracks || tracks.length === 0) && window.vinylAPI && !item.album.isMerged && item.album.source !== 'local') {
           const full = await window.vinylAPI.getAlbumDetail(
             item.album.source,
             item.album.id,
@@ -1463,7 +1494,9 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
         }
         let tracks = item.playlist.tracks
         if ((!tracks || tracks.length === 0) && window.vinylAPI) {
-          tracks = await window.vinylAPI.getPlaylistTracks(activeSource, item.playlist.id)
+          tracks = item.playlist.isVinylPlaylist
+            ? await window.vinylAPI.getVinylPlaylistTracks(item.playlist.id)
+            : await window.vinylAPI.getPlaylistTracks(item.playlist.source, item.playlist.id)
         }
         if (tracks && tracks.length > 0) {
           await playTrackList(tracks, 0, false)
@@ -1472,14 +1505,15 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
         }
       }
     },
-    [activeSource, playTrackList, showToast, togglePlayPause]
+    [playTrackList, showToast, togglePlayPause]
   )
 
   const isLocalEmpty = activeSource === 'local' && localFolders.length === 0
   const isOnlineLoggedOut =
-    activeSource !== 'local' && !(authStatuses[activeSource]?.loggedIn ?? false)
-
-  const hiddenCount = space.shelf?.hiddenAlbums.length ?? 0
+    activeSource !== 'local' &&
+    activeSource !== 'all' &&
+    !(authStatuses[activeSource]?.loggedIn ?? false)
+  const isUnifiedEmpty = activeSource === 'all' && !space.loading && space.loaded && space.shelf?.totalCount === 0
 
   return (
     <section className="shelf-scene cf-gallery-scene">
@@ -1524,12 +1558,11 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
 
         <div className="shelf-center-stack cf-center-stack">
           {(() => {
-            const tabOrder = ['albums', 'playlists', 'colorwheel', 'explore'] as const
-            const activeTabIdx = Math.max(0, tabOrder.indexOf(space.shelfTab))
+            const activeTabIdx = Math.max(0, SHELF_TAB_INDEX[space.shelfTab])
             return (
-              <div className="segmented-tabs cf-segmented-tabs is-quad" role="tablist">
+              <div className="segmented-tabs cf-segmented-tabs is-quint" role="tablist">
                 <div
-                  className="segmented-tab-indicator is-quad"
+                  className="segmented-tab-indicator is-quint"
                   style={{ transform: `translate3d(${activeTabIdx * 100}%, 0, 0)` }}
                   aria-hidden="true"
                 />
@@ -1540,6 +1573,13 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   onClick={() => setShelfTab('albums')}
                 >
                   {__t("Albums")}</button>
+                <button
+                  role="tab"
+                  aria-selected={space.shelfTab === 'singles'}
+                  className={`segmented-tab ${space.shelfTab === 'singles' ? 'active' : ''}`}
+                  onClick={() => setShelfTab('singles')}
+                >
+                  {__t("Singles")}</button>
                 <button
                   role="tab"
                   aria-selected={space.shelfTab === 'playlists'}
@@ -1615,7 +1655,13 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
             <input
               value={shelfQuery}
               onChange={(e) => setShelfQuery(e.target.value)}
-              placeholder={activeSource === 'local' ? __t("Search local songs...") : __t("Search...")}
+              placeholder={
+                activeSource === 'local'
+                  ? __t("Search local songs...")
+                  : activeSource === 'all'
+                    ? __t("Search all connected sources...")
+                    : __t("Search...")
+              }
               className="shelf-search-pill-input"
               aria-label={__t("Search for songs")}
             />
@@ -1653,6 +1699,24 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                 <FolderPlus size={16} />
                 {__t("Select local music folder")}</button>
             </div>
+          </div>
+        </div>
+      ) : isUnifiedEmpty ? (
+        <div className="onboarding-wrap">
+          <div className="onboarding-card">
+            <div className="onboarding-icon">
+              <Disc3 size={30} strokeWidth={1.6} />
+            </div>
+            <h2 style={{ fontSize: 22, fontWeight: 600, marginBottom: 10 }}>
+              {__t("Connect your first music source")}
+            </h2>
+            <p style={{ fontSize: 14, lineHeight: 1.65, color: 'rgba(255,255,255,0.68)', marginBottom: 26 }}>
+              {__t("Connect a streaming account or add a local folder. Tracks from every connected source will appear in this single library.")}
+            </p>
+            <button className="primary-pill-btn" onClick={() => openSourceHub()}>
+              <Plus size={16} />
+              {__t("Connect source")}
+            </button>
           </div>
         </div>
       ) : isOnlineLoggedOut ? (
@@ -1729,22 +1793,43 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   onOpenDetail={handleOpenAlbumItem}
                   onOpenArtist={handleOpenShelfArtist}
                   onQuickPlayItem={handleQuickPlayItem}
-                  extraFooterControl={
-                    hiddenCount > 0 ? (
-                      <button
-                        type="button"
-                        className="cf-footer-chip"
-                        onClick={toggleExpandHiddenAlbums}
-                        title={
-                          space.expandedHiddenAlbums
-                            ? __t("Collapse to top 30 albums")
-                            : __tTpl("Expand all hidden {0} albums", [hiddenCount])
-                        }
-                      >
-                        {space.expandedHiddenAlbums ? __t("close") : `+${hiddenCount}`}
-                      </button>
-                    ) : null
-                  }
+                />
+              )}
+            </div>
+          )}
+
+          {/* Singles Cover Flow Pane: release singles live separately from full albums */}
+          {isTabMounted('singles') && (
+            <div className={paneClass('singles')} aria-hidden={space.shelfTab !== 'singles'}>
+              {singleFlowItems.length === 0 ? (
+                <div className="onboarding-wrap">
+                  <div className="onboarding-card">
+                    <h3 style={{ fontSize: 18, marginBottom: 8 }}>{__t("No singles yet")}</h3>
+                    <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.62)', marginBottom: 20 }}>
+                      {__t("Releases with one track or marked as a single by the music service will appear here.")}
+                    </p>
+                    <button className="secondary-pill-btn" onClick={() => openSearchView()}>
+                      <Search size={15} />
+                      {__t("Find music")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <CoverFlowStage
+                  isActive={isVisible && space.shelfTab === 'singles'}
+                  sourceKey={`${activeSource}:singles`}
+                  items={singleFlowItems}
+                  initialIndex={0}
+                  focusId={undefined}
+                  focusNonce={0}
+                  currentTrack={currentTrack}
+                  currentMotionCoverUrl={currentMotionCoverUrl}
+                  isPlaying={isPlaying}
+                  returnFirstSignal={shelfReturnFirstNonce}
+                  onFocusItemChange={handleSingleFocusItemChange}
+                  onOpenDetail={handleOpenAlbumItem}
+                  onOpenArtist={handleOpenShelfArtist}
+                  onQuickPlayItem={handleQuickPlayItem}
                 />
               )}
             </div>
@@ -1758,18 +1843,15 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   <div className="onboarding-card">
                     <h3 style={{ fontSize: 18, marginBottom: 8 }}>{__t("No playlist yet")}</h3>
                     <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.62)', marginBottom: 20 }}>
-                      {activeSource === 'local'
-                        ? __t("Create a local playlist of your most played tracks.")
-                        : __t("No public playlists have been read under the current account.")}
+                      {__t("Create a Vinyl playlist and mix tracks from every connected source in any order.")}
                     </p>
-                    {activeSource === 'local' && (
-                      <button
-                        className="primary-pill-btn"
-                        onClick={() => void createLocalPlaylist(__t("My playlist"))}
-                      >
-                        <Plus size={15} />
-                        {__t("Create a new local playlist")}</button>
-                    )}
+                    <button
+                      className="primary-pill-btn"
+                      onClick={() => setCreatingPl(true)}
+                    >
+                      <Plus size={15} />
+                      {__t("Create playlist")}
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -1790,44 +1872,15 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   onOpenDetail={handleOpenPlaylistItem}
                   onQuickPlayItem={handleQuickPlayItem}
                   extraFooterControl={
-                    activeSource === 'local' ? (
-                      creatingPl ? (
-                        <form
-                          className="cf-new-playlist-form"
-                          onSubmit={async (e) => {
-                            e.preventDefault()
-                            if (!newPlaylistName.trim()) {
-                              setCreatingPl(false)
-                              return
-                            }
-                            await createLocalPlaylist(newPlaylistName.trim())
-                            setNewPlaylistName('')
-                            setCreatingPl(false)
-                          }}
-                        >
-                          <input
-                            autoFocus
-                            value={newPlaylistName}
-                            onChange={(e) => setNewPlaylistName(e.target.value)}
-                            onBlur={() => {
-                              if (!newPlaylistName.trim()) setCreatingPl(false)
-                            }}
-                            placeholder={__t("Enter the song list name and press Enter...")}
-                            className="cf-new-playlist-input"
-                          />
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          className="cf-footer-chip"
-                          onClick={() => setCreatingPl(true)}
-                          title={__t("Create a new local playlist")}
-                        >
-                          <Plus size={12} />
-                          <span>{__t("New")}</span>
-                        </button>
-                      )
-                    ) : null
+                    <button
+                      type="button"
+                      className="cf-footer-chip cf-create-playlist-chip"
+                      onClick={() => setCreatingPl(true)}
+                      title={__t("Create a new Vinyl playlist")}
+                    >
+                      <Plus size={12} />
+                      <span>{__t("Create playlist")}</span>
+                    </button>
                   }
                 />
               )}
@@ -1853,6 +1906,50 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
               />
             </div>
           )}
+        </div>
+      )}
+
+      {creatingPl && (
+        <div
+          className="playlist-create-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setCreatingPl(false)
+          }}
+        >
+          <form
+            className="playlist-create-modal"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const title = newPlaylistName.trim()
+              if (!title) return
+              setCreatingPl(false)
+              setNewPlaylistName('')
+              const created = await createVinylPlaylist(title)
+              if (created) showToast(__tTpl('Playlist "{0}" created', [created.title]))
+            }}
+          >
+            <div className="playlist-create-kicker">{__t("Vinyl playlist")}</div>
+            <h3>{__t("Create playlist")}</h3>
+            <p>{__t("A Vinyl playlist accepts tracks from every connected source. You can add, remove and reorder songs later.")}</p>
+            <input
+              autoFocus
+              value={newPlaylistName}
+              onChange={(e) => setNewPlaylistName(e.target.value)}
+              placeholder={__t("Playlist name")}
+              className="playlist-create-input"
+              aria-label={__t("Playlist name")}
+              maxLength={120}
+            />
+            <div className="playlist-create-actions">
+              <button type="button" className="playlist-create-cancel" onClick={() => setCreatingPl(false)}>
+                {__t("Cancel")}
+              </button>
+              <button type="submit" className="playlist-create-submit" disabled={!newPlaylistName.trim()}>
+                <Plus size={15} />
+                {__t("Create playlist")}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </section>

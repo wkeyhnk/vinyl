@@ -1098,7 +1098,9 @@ export class SpotifyProvider implements OnlineMusicProvider {
           trackCount: Number(al.total_tracks ?? 0),
           totalPlayCount: 0,
           collectedTrackCount: Number(al.total_tracks ?? 0),
-          isExplicitlyCollected: true
+          isExplicitlyCollected: true,
+          isSingle: al.album_type === 'single',
+          tracklistComplete: true
         }
       })
 
@@ -1111,6 +1113,7 @@ export class SpotifyProvider implements OnlineMusicProvider {
   }
 
   async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
+    const bundle = await this.getTokenBundle()
     const json = await this.apiGet(`/albums/${encodeURIComponent(albumId)}`)
     if (!json?.id) return hintAlbum ?? null
     const localCounts = this.ctx.db.getPlayCountMap('spotify')
@@ -1128,15 +1131,27 @@ export class SpotifyProvider implements OnlineMusicProvider {
       coverUrl,
       year
     }
-    const tracks: Track[] = (Array.isArray(json.tracks?.items) ? json.tracks.items : []).map(
+    // /albums/{id} embeds only the first page of tracks (and can omit tracks for
+    // some web tokens), so paginate /albums/{id}/tracks to get the whole release.
+    let rawItems: any[] = Array.isArray(json.tracks?.items) ? json.tracks.items : []
+    if (bundle) {
+      const paged = await this.apiGetPaginatedItems(
+        `/albums/${encodeURIComponent(albumId)}/tracks?limit=50`,
+        bundle,
+        4
+      ).catch(() => [])
+      if (paged.length > 0) rawItems = paged
+    }
+    const tracks: Track[] = rawItems
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (raw: any) => {
+      .filter((raw: any) => raw?.id)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((raw: any) => {
         const t = mapSpotifyTrack(raw, base)
         t.playCount = localCounts.get(t.id) ?? 0
         t.liked = this.likedTrackIds.has(t.id)
         return t
-      }
-    )
+      })
     return {
       id: String(json.id),
       source: 'spotify',
@@ -1144,7 +1159,9 @@ export class SpotifyProvider implements OnlineMusicProvider {
       artist,
       coverUrl,
       year,
-      trackCount: tracks.length,
+      isSingle: json.album_type === 'single' || tracks.length === 1,
+      tracklistComplete: tracks.length > 0,
+      trackCount: tracks.length || Number(json.total_tracks ?? 0),
       totalPlayCount: tracks.reduce((s, t) => s + (t.playCount ?? 0), 0),
       collectedTrackCount: tracks.length,
       isExplicitlyCollected: hintAlbum?.isExplicitlyCollected,

@@ -63,6 +63,10 @@ export interface MusicProvider {
   toggleLikeTrack?(track: Track, targetLiked: boolean): Promise<LikeSyncResult>
   toggleCollectAlbum?(album: Album, targetCollected: boolean): Promise<CollectAlbumResult>
   addTrackToPlaylist?(playlist: Playlist, track: Track): Promise<PlaylistMutationResult>
+  removeTrackFromPlaylist?(playlist: Playlist, track: Track): Promise<PlaylistMutationResult>
+  moveTrackInPlaylist?(playlist: Playlist, track: Track, direction: -1 | 1): Promise<PlaylistMutationResult>
+  renamePlaylist?(playlist: Playlist, title: string): Promise<PlaylistMutationResult>
+  deletePlaylist?(playlist: Playlist): Promise<PlaylistMutationResult>
   createPlaylist?(title: string): Promise<CreatePlaylistResult>
 }
 

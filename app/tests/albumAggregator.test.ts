@@ -56,31 +56,102 @@ describe('buildRankedAlbumShelf', () => {
     expect(result.visibleAlbums[1].isExplicitlyCollected).toBe(true)
   })
 
-  it('caps default visible albums at 30 and puts the remainder into hiddenAlbums', () => {
-    const likedTracks: Track[] = []
+  it('shows every album without a 30-album cap', () => {
+    const collectedAlbums: Album[] = []
     const playCountMap = new Map<string, number>()
-
     for (let i = 1; i <= 42; i++) {
-      const trackId = `track-${i}`
-      likedTracks.push(makeTrack(trackId, `album-${i}`, `Album ${i}`))
-      playCountMap.set(trackId, i * 3)
+      collectedAlbums.push({
+        id: `album-${i}`,
+        source: 'yandex',
+        title: `Album ${i}`,
+        artist: 'Artist',
+        trackCount: 2,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        tracklistComplete: true,
+        tracks: [
+          makeTrack(`track-${i}-1`, `album-${i}`, `Album ${i}`),
+          makeTrack(`track-${i}-2`, `album-${i}`, `Album ${i}`)
+        ]
+      })
+      playCountMap.set(`track-${i}-1`, (i + 1) * 10)
     }
 
     const result = buildRankedAlbumShelf({
       source: 'yandex',
-      collectedAlbums: [],
-      likedTracks,
+      collectedAlbums,
+      likedTracks: [],
       playCountMap
     })
 
-    expect(result.maxDefaultCount).toBe(MAX_DEFAULT_SHELF_ALBUMS)
+    expect(MAX_DEFAULT_SHELF_ALBUMS).toBe(Infinity)
+    expect(result.maxDefaultCount).toBe(42)
     expect(result.totalCount).toBe(42)
-    expect(result.visibleAlbums).toHaveLength(30)
-    expect(result.hiddenAlbums).toHaveLength(12)
-    // Highest play count (album-42: 126) should be first
+    expect(result.visibleAlbums).toHaveLength(42)
+    expect(result.hiddenAlbums).toHaveLength(0)
     expect(result.visibleAlbums[0].id).toBe('album-42')
-    expect(result.visibleAlbums[0].totalPlayCount).toBe(126)
-    // 31st highest (album-12: 36) should be first in hiddenAlbums
-    expect(result.hiddenAlbums[0].id).toBe('album-12')
+  })
+
+  it('separates platform singles and one-track releases while keeping incomplete albums out of singles', () => {
+    const collectedAlbums: Album[] = [
+      {
+        id: 'single-explicit',
+        source: 'yandex',
+        title: 'Two-track single',
+        artist: 'Artist A',
+        trackCount: 2,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        isSingle: true,
+        tracklistComplete: true,
+        tracks: [makeTrack('s1', 'single-explicit', 'Two-track single', 'Artist A'), makeTrack('s2', 'single-explicit', 'Two-track single', 'Artist A')]
+      },
+      {
+        id: 'single-one',
+        source: 'yandex',
+        title: 'One track',
+        artist: 'Artist B',
+        trackCount: 1,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        tracklistComplete: true,
+        tracks: [makeTrack('s3', 'single-one', 'One track', 'Artist B')]
+      },
+      {
+        id: 'album-full',
+        source: 'yandex',
+        title: 'Full Album',
+        artist: 'Artist C',
+        trackCount: 2,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        tracklistComplete: true,
+        tracks: [makeTrack('a1', 'album-full', 'Full Album', 'Artist C'), makeTrack('a2', 'album-full', 'Full Album', 'Artist C')]
+      },
+      {
+        id: 'album-incomplete',
+        source: 'yandex',
+        title: 'Maybe Single',
+        artist: 'Artist D',
+        trackCount: 0,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        tracklistComplete: false,
+        tracks: [makeTrack('x1', 'album-incomplete', 'Maybe Single', 'Artist D')]
+      }
+    ]
+
+    const result = buildRankedAlbumShelf({
+      source: 'yandex',
+      collectedAlbums,
+      likedTracks: [],
+      playCountMap: new Map()
+    })
+
+    expect(result.singles?.map((a) => a.id).sort()).toEqual(['single-explicit', 'single-one'])
+    expect(result.visibleAlbums.map((a) => a.id).sort()).toEqual(['album-full', 'album-incomplete'])
+    const incomplete = result.visibleAlbums.find((a) => a.id === 'album-incomplete')!
+    expect(incomplete.trackCount).toBe(0)
+    expect(incomplete.isSingle).toBe(false)
   })
 })

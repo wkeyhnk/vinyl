@@ -7,6 +7,9 @@ export type MusicSource =
   | 'vk'
   | 'custom'
 
+/** A library space can be a concrete source or the unified "all sources" view. */
+export type LibrarySource = MusicSource | 'all'
+
 export type OnlineSource = Exclude<MusicSource, 'local'>
 
 export const ALL_ONLINE_SOURCES: OnlineSource[] = [
@@ -117,7 +120,7 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type GlassColorMode = 'clear' | 'ambient' | 'tinted'
 export type CollageDriftDirection = 'horizontal' | 'vertical'
 
-export type ShelfTab = 'albums' | 'playlists' | 'colorwheel' | 'explore'
+export type ShelfTab = 'albums' | 'singles' | 'playlists' | 'colorwheel' | 'explore'
 
 export type TrackNoteColor = 'parchment' | 'amber' | 'sky' | 'rose'
 
@@ -140,7 +143,7 @@ export interface ExploreTasteProfile {
 }
 
 export interface ExploreFeed {
-  source: MusicSource
+  source: LibrarySource
   generatedAt: number
   dateLabel: string
   /** Guess you like */
@@ -158,6 +161,11 @@ export interface ExploreFeed {
 }
 
 export type RepeatMode = 'off' | 'all' | 'one'
+
+export interface TrackAvailability {
+  source: MusicSource
+  track: Track
+}
 
 export interface Track {
   id: string
@@ -177,6 +185,8 @@ export interface Track {
   liked?: boolean
   playCount?: number
   availableQualities?: AudioQuality[]
+  /** When merged across sources: every service that has this recording. */
+  availability?: TrackAvailability[]
   /** Platform-specific extra metadata */
   extra?: Record<string, string>
 }
@@ -197,6 +207,14 @@ export interface Album {
   collectedTrackCount: number
   /** Whether explicitly collected by user (not given artificial sort priority) */
   isExplicitlyCollected?: boolean
+  /** Release marked as a single by the platform or containing exactly one track. */
+  isSingle?: boolean
+  /** Merged release from several connected sources. */
+  isMerged?: boolean
+  /** Sources that contain this release. */
+  sources?: MusicSource[]
+  /** True when the track list is the complete release rather than a liked/library subset. */
+  tracklistComplete?: boolean
   /** Optional pre-loaded tracks (e.g. local or aggregated from liked songs) */
   tracks?: Track[]
   extra?: Record<string, string>
@@ -212,6 +230,10 @@ export interface Playlist {
   trackCount: number
   isLikedPlaylist?: boolean
   canEdit?: boolean
+  /** Independent playlist owned by Vinyl and stored locally (accepts tracks from every source). */
+  isVinylPlaylist?: boolean
+  /** `source` is only a placeholder for Vinyl-owned playlists; never call the provider for them. */
+  origin?: 'vinyl' | 'provider'
   tracks?: Track[]
   extra?: Record<string, string>
 }
@@ -240,11 +262,13 @@ export interface ArtistDetail {
 }
 
 export interface AlbumShelfResult {
-  source: MusicSource
+  source: LibrarySource
   visibleAlbums: Album[]
   hiddenAlbums: Album[]
   totalCount: number
   maxDefaultCount: number
+  /** Release-type singles kept separate from full albums. */
+  singles?: Album[]
 }
 
 export interface ArtistSummary {
@@ -257,12 +281,15 @@ export interface ArtistSummary {
 }
 
 export interface SearchResult {
-  source: MusicSource
+  source: LibrarySource
   keyword: string
   albums: Album[]
   tracks: Track[]
   artists?: ArtistSummary[]
   playlists?: Playlist[]
+  /** Connected sources that failed during a unified search. */
+  failedSources?: MusicSource[]
+  unified?: boolean
 }
 
 export interface StreamResolution {
@@ -387,6 +414,8 @@ export interface LastPlaybackSession {
   queueIndex: number
   currentTime: number
   volume: number
+  /** True once the listener moved the volume control. Missing on sessions from older builds. */
+  volumeUserSet?: boolean
   shuffle: boolean
   repeatMode: RepeatMode
   playbackOriginTab: ShelfTab
@@ -396,7 +425,7 @@ export interface LastPlaybackSession {
 export type LibraryMenuAction = 'settings' | 'search' | 'import'
 
 export interface AppSettings {
-  lastSource?: MusicSource
+  lastSource?: LibrarySource
   audioQuality: AudioQuality
   vinylMaterial: VinylMaterial
   deckStyle?: TurntableDeckStyle
@@ -469,6 +498,10 @@ export interface AppSettings {
   dailyUnboxEnabled?: boolean
   /** Whether the user has completed first-run audio source login/onboarding */
   hasCompletedOnboarding?: boolean
+  /** Version of the guided onboarding flow the user has completed (current: 2). */
+  onboardingVersion?: number
+  /** Last visible step inside the onboarding flow, used to resume after a restart. */
+  onboardingStep?: number
   lastPlayback?: LastPlaybackSession | null
 }
 
@@ -636,7 +669,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lyricFontWeight: 600,
   lyricSyncOffsetSec: 0,
   dailyUnboxEnabled: true,
-  hasCompletedOnboarding: false
+  hasCompletedOnboarding: false,
+  onboardingVersion: 0,
+  onboardingStep: 0
 }
 
 export const DEFAULT_PALETTE: PaletteTheme = {

@@ -15,6 +15,7 @@ import type {
   DesktopLyricsSnapshot,
   ExploreFeed,
   LibraryMenuAction,
+  LibrarySource,
   LocalClipInfo,
   LocalFolderInfo,
   LyricLine,
@@ -133,15 +134,17 @@ const vinylAPI = {
     ipcRenderer.invoke('local:deletePlaylist', playlistId),
 
   // Library & playback
-  getAlbumShelf: (source: MusicSource): Promise<AlbumShelfResult> =>
+  getProfileSlots: (): Promise<{ used: number; max: number; profileSources: OnlineSource[] }> =>
+    ipcRenderer.invoke('library:getProfileSlots'),
+  getAlbumShelf: (source: LibrarySource): Promise<AlbumShelfResult> =>
     ipcRenderer.invoke('library:getAlbumShelf', source),
-  getPlaylists: (source: MusicSource): Promise<Playlist[]> =>
+  getPlaylists: (source: LibrarySource): Promise<Playlist[]> =>
     ipcRenderer.invoke('library:getPlaylists', source),
-  getExploreFeed: (source: MusicSource, refreshSeed?: number): Promise<ExploreFeed> =>
+  getExploreFeed: (source: LibrarySource, refreshSeed?: number): Promise<ExploreFeed> =>
     ipcRenderer.invoke('library:getExploreFeed', source, refreshSeed),
-  getGuessYouLikeBatch: (source: MusicSource, excludeSongIds: string[]): Promise<Track[]> =>
+  getGuessYouLikeBatch: (source: LibrarySource, excludeSongIds: string[]): Promise<Track[]> =>
     ipcRenderer.invoke('library:getGuessYouLikeBatch', source, excludeSongIds),
-  getAlbumDetail: (source: MusicSource, albumId: string, hintAlbum?: Album): Promise<Album | null> =>
+  getAlbumDetail: (source: LibrarySource, albumId: string, hintAlbum?: Album): Promise<Album | null> =>
     ipcRenderer.invoke('library:getAlbumDetail', source, albumId, hintAlbum),
   getPlaylistTracks: (source: MusicSource, playlistId: string): Promise<Track[]> =>
     ipcRenderer.invoke('library:getPlaylistTracks', source, playlistId),
@@ -151,7 +154,7 @@ const vinylAPI = {
     hintId?: string
   ): Promise<ArtistDetail | null> =>
     ipcRenderer.invoke('library:getArtistDetail', source, artistName, hintId),
-  search: (source: MusicSource, keyword: string): Promise<SearchResult> =>
+  search: (source: LibrarySource, keyword: string): Promise<SearchResult> =>
     ipcRenderer.invoke('library:search', source, keyword),
   resolveStream: (
     track: Track,
@@ -177,6 +180,46 @@ const vinylAPI = {
     ipcRenderer.invoke('library:addTrackToPlaylist', playlist, track),
   createPlaylist: (source: MusicSource, title: string): Promise<CreatePlaylistResult> =>
     ipcRenderer.invoke('library:createPlaylist', source, title),
+
+  // Vinyl-owned cross-source playlists
+  listVinylPlaylists: (): Promise<Playlist[]> =>
+    ipcRenderer.invoke('vinyl:listPlaylists'),
+  createVinylPlaylist: (title: string, track?: Track | null): Promise<Playlist> =>
+    ipcRenderer.invoke('vinyl:createPlaylist', title, track ?? null),
+  getVinylPlaylistTracks: (playlistId: string): Promise<Track[]> =>
+    ipcRenderer.invoke('vinyl:getPlaylistTracks', playlistId),
+  addTrackToVinylPlaylist: (playlistId: string, track: Track): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('vinyl:addTrack', playlistId, track),
+  removeTrackFromVinylPlaylist: (
+    playlistId: string,
+    source: MusicSource,
+    trackId: string
+  ): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('vinyl:removeTrack', playlistId, source, trackId),
+  moveTrackInVinylPlaylist: (
+    playlistId: string,
+    fromIndex: number,
+    toIndex: number
+  ): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('vinyl:moveTrack', playlistId, fromIndex, toIndex),
+  renameVinylPlaylist: (playlistId: string, title: string): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('vinyl:renamePlaylist', playlistId, title),
+  deleteVinylPlaylist: (playlistId: string): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('vinyl:deletePlaylist', playlistId),
+  removeTrackFromPlaylist: (playlist: Playlist, track: Track): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('library:removeTrackFromPlaylist', playlist, track),
+  moveTrackInPlaylist: (
+    playlist: Playlist,
+    track: Track,
+    direction: -1 | 1
+  ): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('library:moveTrackInPlaylist', playlist, track, direction),
+  renamePlaylist: (playlist: Playlist, title: string): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('library:renamePlaylist', playlist, title),
+  deletePlaylist: (playlist: Playlist): Promise<PlaylistMutationResult> =>
+    ipcRenderer.invoke('library:deletePlaylist', playlist),
+  copyPlaylistToVinyl: (playlist: Playlist, tracks?: Track[]): Promise<Playlist> =>
+    ipcRenderer.invoke('library:copyPlaylistToVinyl', playlist, tracks),
   cacheRemoteCover: (url: string): Promise<string> => ipcRenderer.invoke('cover:cacheRemote', url),
   getLocalClip: (trackId: string): Promise<LocalClipInfo | null> =>
     ipcRenderer.invoke('clip:getForTrack', trackId),

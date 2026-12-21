@@ -1,6 +1,7 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Disc3 } from 'lucide-react'
+import { ALL_ONLINE_SOURCES } from '../../../shared/types'
 import type { MusicSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SourceLogo } from './SourceLogo'
@@ -92,41 +93,68 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
   const localFolders = useAppStore((s) => s.localFolders)
   const openSourceHub = useAppStore((s) => s.openSourceHub)
 
-  const meta = SOURCE_META[activeSource]
-  const profile = activeSource === 'local' ? null : authStatuses[activeSource]?.profile
-  const connected =
-    activeSource === 'local' ? localFolders.length > 0 : Boolean(authStatuses[activeSource]?.loggedIn)
+  const isAll = activeSource === 'all'
+  const meta = isAll ? null : SOURCE_META[activeSource]
+  const profile = isAll || activeSource === 'local' ? null : authStatuses[activeSource]?.profile
+  const connectedSources: MusicSource[] = [
+    ...ALL_ONLINE_SOURCES.filter((src) => Boolean(authStatuses[src]?.loggedIn)),
+    ...(localFolders.length > 0 ? (['local'] as MusicSource[]) : [])
+  ]
+  const connected = isAll
+    ? connectedSources.length > 0
+    : activeSource === 'local'
+      ? localFolders.length > 0
+      : Boolean(authStatuses[activeSource]?.loggedIn)
+  const allGlow = 'rgba(245, 196, 107, 0.28)'
+  const allRing = 'rgba(245, 196, 107, 0.46)'
 
   return (
     <button
       className={`source-hub-pill ${zenHidden ? 'zen-hidden' : ''}`}
-      style={{ '--source-glow': meta.glowColor, '--source-ring': meta.ringColor } as React.CSSProperties}
-      onClick={() => openSourceHub(activeSource)}
-      title={__tTpl("Current audio source: {0}{1} — Click to switch or manage account", [meta.label, profile?.nickname ? ` (${profile.nickname})` : ''])}
+      style={
+        {
+          '--source-glow': meta?.glowColor ?? allGlow,
+          '--source-ring': meta?.ringColor ?? allRing
+        } as React.CSSProperties
+      }
+      onClick={() => openSourceHub(isAll ? undefined : activeSource)}
+      title={
+        isAll
+          ? __tTpl("All connected sources ({0}) — Click to switch or manage accounts", [connectedSources.length])
+          : __tTpl("Current audio source: {0}{1} — Click to switch or manage account", [meta?.label ?? '', profile?.nickname ? ` (${profile.nickname})` : ''])
+      }
       aria-label={__t("Switching music platforms and account management")}
     >
       <div className="source-hub-avatar-wrap">
         <div className="source-hub-avatar-ring">
           {profile?.avatarUrl ? (
             <img src={profile.avatarUrl} alt={profile.nickname} className="source-hub-avatar" />
+          ) : isAll ? (
+            <div className="source-hub-avatar source-hub-avatar-fallback source-hub-avatar-all">
+              <Disc3 size={18} strokeWidth={1.8} />
+            </div>
           ) : (
             <div className="source-hub-avatar source-hub-avatar-fallback">
               <SourceLogo source={activeSource} />
             </div>
           )}
         </div>
-        <SourceLogo source={activeSource} className="source-hub-badge" />
+        {!isAll && <SourceLogo source={activeSource} className="source-hub-badge" />}
       </div>
 
       <div className="source-hub-pill-meta">
-        <span className="source-hub-pill-name">{meta.label}</span>
+        <span className="source-hub-pill-name">{isAll ? __t("All sources") : meta?.label}</span>
         <span className={`source-hub-pill-sub ${connected ? 'connected' : ''}`}>
           <i className="source-hub-led" />
-          {activeSource === 'local'
-            ? localFolders.length > 0
-              ? __tTpl("{0} directory", [localFolders.length])
-              : __t("Not associated")
-            : profile?.nickname || __t("Not logged in")}
+          {isAll
+            ? connected
+              ? __tTpl("Connected: {0}", [connectedSources.length])
+              : __t("No sources connected")
+            : activeSource === 'local'
+              ? localFolders.length > 0
+                ? __tTpl("{0} directory", [localFolders.length])
+                : __t("Not associated")
+              : profile?.nickname || __t("Not logged in")}
         </span>
       </div>
 

@@ -257,6 +257,10 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const [audioTab, setAudioTab] = useState<AudioConsoleTab>('sound')
   const [audioTabDir, setAudioTabDir] = useState<1 | -1>(1)
   const [outputOpen, setOutputOpen] = useState(false)
+  const lastNonZeroVolumeRef = useRef(volume > 0 ? volume : 0.4)
+  const volumePillRef = useRef<HTMLDivElement | null>(null)
+  const [volumeOsdVisible, setVolumeOsdVisible] = useState(false)
+  const volumeOsdTimerRef = useRef<number | null>(null)
 
   const outputPresence = useAnimatedPresence(outputOpen, 240)
   const appearancePresence = useAnimatedPresence(rightPopover === 'appearance', 240)
@@ -607,6 +611,65 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
     )
   }
 
+  // Always-visible volume control: soft-start default, mouse wheel and Ctrl/Cmd + ↑/↓.
+  const flashVolumeOsd = () => {
+    setVolumeOsdVisible(true)
+    if (volumeOsdTimerRef.current) window.clearTimeout(volumeOsdTimerRef.current)
+    volumeOsdTimerRef.current = window.setTimeout(() => setVolumeOsdVisible(false), 1100)
+  }
+  const applyVolume = (next: number) => {
+    const clamped = Math.max(0, Math.min(1, Number(next.toFixed(2))))
+    if (clamped > 0) lastNonZeroVolumeRef.current = clamped
+    setVolume(clamped)
+    flashVolumeOsd()
+  }
+  useEffect(() => {
+    if (volume > 0) lastNonZeroVolumeRef.current = volume
+  }, [volume])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
+      e.preventDefault()
+      const state = useAppStore.getState()
+      const step = e.key === 'ArrowUp' ? 0.05 : -0.05
+      const next = Math.max(0, Math.min(1, Number((state.volume + step).toFixed(2))))
+      if (next > 0) lastNonZeroVolumeRef.current = next
+      state.setVolume(next)
+      flashVolumeOsd()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      if (volumeOsdTimerRef.current) window.clearTimeout(volumeOsdTimerRef.current)
+    }
+  }, [])
+
+  // Native non-passive wheel handler: some Chromium/React passive listeners swallow slider wheel changes.
+  useEffect(() => {
+    const el = volumePillRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const state = useAppStore.getState()
+      const next = Math.max(0, Math.min(1, Number((state.volume + (e.deltaY < 0 ? 0.05 : -0.05)).toFixed(2))))
+      if (next > 0) lastNonZeroVolumeRef.current = next
+      state.setVolume(next)
+      setVolumeOsdVisible(true)
+      if (volumeOsdTimerRef.current) window.clearTimeout(volumeOsdTimerRef.current)
+      volumeOsdTimerRef.current = window.setTimeout(() => setVolumeOsdVisible(false), 1100)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
   const sleepBadgeText =
     sleepTimer.mode === 'minutes'
       ? formatDuration(sleepTimer.remainingSec)
@@ -838,34 +901,6 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             <div className="player-unified-popover-scroll">
               <div className="player-pop-section">
                 <div className="player-pop-label">
-                  {volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
-                  <span>{__t("Master volume")}</span>
-                  <span className="player-pop-badge">{Math.round(volume * 100)}%</span>
-                </div>
-                <div className="output-vol-row">
-                  <button
-                    type="button"
-                    className="output-mute-btn"
-                    onClick={() => setVolume(volume > 0 ? 0 : 0.85)}
-                    title={volume > 0 ? __t("Mute") : __t("Restore volume")}
-                  >
-                    {volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={volume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                    className="output-vol-slider"
-                    aria-label={__t("Master volume")}
-                  />
-                </div>
-              </div>
-
-              <div className="player-pop-section">
-                <div className="player-pop-label">
                   <Headphones size={13} />
                   <span>{__t("Audio output device")}</span>
                   <button
@@ -898,6 +933,35 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
           </div>
         )}
 
+        {/* Always-visible volume pill: speaker / mute + slider + percent */}
+        <div
+          ref={volumePillRef}
+          className={`player-volume-pill ${volume === 0 ? 'is-muted' : ''}`}
+          title={__t("Volume — mouse wheel, Ctrl/Cmd + ↑/↓")}
+        >
+          <button
+            type="button"
+            className="player-volume-mute"
+            onClick={() => applyVolume(volume > 0 ? 0 : lastNonZeroVolumeRef.current || 0.4)}
+            title={volume > 0 ? __t("Mute") : __t("Restore volume")}
+            aria-label={volume > 0 ? __t("Mute") : __t("Restore volume")}
+          >
+            {volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={volume}
+            onChange={(e) => applyVolume(Number(e.target.value))}
+            className="player-volume-slider"
+            style={{ '--vol': `${Math.round(volume * 100)}%` } as React.CSSProperties}
+            aria-label={__t("Master volume")}
+          />
+          <span className="player-volume-value">{Math.round(volume * 100)}%</span>
+        </div>
+
         <button
           className={`glass-circle-btn ${outputOpen ? 'active' : ''}`}
           onClick={() => {
@@ -908,13 +972,21 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
               void refreshAudioOutputDevices()
             }
           }}
-          title={__t("Audio output devices and volumes")}
+          title={__t("Audio output device")}
+          aria-label={__t("Audio output device")}
           style={{
             background: outputOpen ? 'rgba(255,255,255,0.26)' : undefined
           }}
         >
-          {volume === 0 ? <VolumeX size={17} /> : <Headphones size={17} />}
+          <Headphones size={17} />
         </button>
+
+        {volumeOsdVisible && (
+          <div className="player-volume-osd" role="status" aria-live="polite">
+            {volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            <span>{Math.round(volume * 100)}%</span>
+          </div>
+        )}
       </div>
 
       {/* Bottom-Right HUD: Sleep Countdown Pill + Appearance Popover + Audio Console Popover */}
