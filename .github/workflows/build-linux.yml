@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-linux:
@@ -44,3 +44,14 @@ jobs:
           path: |
             app/dist/*.AppImage
             app/dist/*.deb
+            app/dist/latest-linux.yml
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Vinyl ${TAG#v}" --notes "Vinyl ${TAG#v}" || true
+          fi
+          gh release upload "$TAG" app/dist/*.AppImage app/dist/*.deb app/dist/latest-linux.yml --repo "$GITHUB_REPOSITORY" --clobber
