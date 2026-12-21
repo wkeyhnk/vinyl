@@ -68,8 +68,8 @@ export function renderKaraokeLine(
   fallbackTokens?: KaraokeToken[],
   solidHighlight = true
 ): React.ReactNode {
-  // +0.035s perceptual visual-attack alignment so illumination lands right on vocal syllable onset
-  const visualTime = smoothTime + 0.035
+  // +0.12s perceptual lead so words reach the vocal onset with audio + display latency
+  const visualTime = smoothTime + 0.12
 
   if (line.words && line.words.length > 0) {
     return line.words.map((w, wIdx) => {

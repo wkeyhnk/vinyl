@@ -31,7 +31,8 @@ import type {
   StreamResolution,
   Track,
   TrackNote,
-  TrackNoteColor
+  TrackNoteColor,
+  UpdateState
 } from '../shared/types'
 
 export type RemoteCommand =
@@ -202,6 +203,17 @@ const vinylAPI = {
   pollDeviceLogin: (source: OnlineSource, loginId: string): Promise<DeviceLoginPollResult> =>
     ipcRenderer.invoke('auth:devicePoll', source, loginId),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('app:openExternal', url),
+  getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke('update:getState'),
+  checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke('update:check'),
+  downloadUpdate: (): Promise<boolean> => ipcRenderer.invoke('update:download'),
+  installUpdate: (): Promise<boolean> => ipcRenderer.invoke('update:install'),
+  onUpdateStatus: (cb: (state: UpdateState) => void) => {
+    const handler = (_e: unknown, state: UpdateState) => cb(state)
+    ipcRenderer.on('update:status', handler)
+    return () => {
+      ipcRenderer.removeListener('update:status', handler)
+    }
+  },
   setAuthToken: (source: OnlineSource, token: string): Promise<AuthStatus> =>
     ipcRenderer.invoke('auth:setToken', source, token),
   logout: (source: OnlineSource): Promise<void> => ipcRenderer.invoke('auth:logout', source),

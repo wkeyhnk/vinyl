@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Immersive desktop vinyl music player for local library, Yandex Music, YouTube, Spotify, SoundCloud and custom sources",
   "main": "./out/main/index.js",
   "author": "Vinyl contributors",
@@ -16,6 +16,7 @@
     "package:win": "electron-vite build && electron-builder --win --publish never"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.85.0",
     "music-metadata": "^13.0.3",
     "react": "^19.3.1",

@@ -13,6 +13,7 @@ import { CredentialVault } from './storage/credentialVault'
 import { VinylDatabase } from './storage/database'
 import { DiskCache } from './storage/diskCache'
 import { WindowManager } from './windowManager'
+import { initAutoUpdater } from './updater'
 
 registerPrivilegedSchemes()
 
@@ -92,6 +93,7 @@ app.whenReady().then(async () => {
 
   const settings = db.getSettings()
   windowManager.createMainWindow(settings)
+  initAutoUpdater(() => windowManager?.getMainWindow() ?? null)
   registry.local.initWatchers()
   // Keep the local library in sync with files added/changed while the app was closed.
   void registry.local.rescanAllFolders().catch(() => {})

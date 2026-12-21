@@ -29,6 +29,7 @@
 - **Local library** — FLAC, WAV, MP3, M4A and OGG with sidecar `.lrc` lyrics, folder scanning and album artwork.
 - **Online sources** — Yandex Music, YouTube Music, Spotify, SoundCloud, VK Music and a custom source (Subsonic/Navidrome or a JSON API).
 - **Accounts and personal libraries** — sign in through the app to Yandex Music, YouTube Music, SoundCloud and VK Music; logged-in sources open on your own likes, playlists and recent tracks.
+- **Auto-updates** — Linux AppImage and Windows installer check GitHub Releases, show an in-app update prompt and install the new version after a restart.
 - **Karaoke lyrics** — word-level highlighting across the player, cinema mode, clock screensaver, desktop lyrics and full-screen clips, plus live translations.
 - **Full-screen clips** — local music videos from `.clips/` with original clip audio, smooth crossfade and per-word subtitles.
 - **Vinyl playback** — a 3D turntable with a spinning record, animated tonearm and a liquid-glass dock that adapts to the album palette.
@@ -84,16 +85,16 @@ Prebuilt packages are attached to the [latest release](https://github.com/wkeyhn
 
 | Package | File | Notes |
 | --- | --- | --- |
-| AppImage | `Vinyl-1.0.0-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
-| Debian package | `Vinyl-1.0.0-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
-| Windows installer | `Vinyl-1.0.0-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
-| Windows portable | `Vinyl-1.0.0-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
+| AppImage | `Vinyl-1.0.1-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
+| Debian package | `Vinyl-1.0.1-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
+| Windows installer | `Vinyl-1.0.1-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
+| Windows portable | `Vinyl-1.0.1-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
 
 **AppImage**
 
 ```bash
-chmod +x Vinyl-1.0.0-linux-x86_64.AppImage
-./Vinyl-1.0.0-linux-x86_64.AppImage
+chmod +x Vinyl-1.0.1-linux-x86_64.AppImage
+./Vinyl-1.0.1-linux-x86_64.AppImage
 ```
 
 If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
@@ -101,14 +102,14 @@ If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
 **Debian / Ubuntu**
 
 ```bash
-sudo apt install ./Vinyl-1.0.0-linux-amd64.deb
+sudo apt install ./Vinyl-1.0.1-linux-amd64.deb
 ```
 
 Then start **Vinyl** from your application launcher or run `/opt/Vinyl/vinyl-player` in a terminal.
 
 **Windows 10/11**
 
-Run `Vinyl-1.0.0-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.0.0-win-x64-portable.exe` without installation.
+Run `Vinyl-1.0.1-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.0.1-win-x64-portable.exe` without installation.
 
 The builds are currently unsigned, so Windows SmartScreen may show a warning — choose **More info → Run anyway**.
 

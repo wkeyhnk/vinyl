@@ -53,3 +53,8 @@ nsis:
   shortcutName: Vinyl
 portable:
   artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
+publish:
+  - provider: github
+    owner: wkeyhnk
+    repo: vinyl
+    releaseType: release

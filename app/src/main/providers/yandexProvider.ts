@@ -13,7 +13,9 @@ import type {
   StreamResolution,
   Track
 } from '../../shared/types'
+import { createHmac } from 'crypto'
 import { streamProxy } from '../protocol/streamProxy'
+import { parseLrc } from '../../shared/lrcParser'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
@@ -23,6 +25,8 @@ const YANDEX_OAUTH_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
 const YANDEX_OAUTH_CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300'
 const YANDEX_DEVICE_CODE_URL = 'https://oauth.yandex.ru/device/code'
 const YANDEX_DEVICE_TOKEN_URL = 'https://oauth.yandex.ru/token'
+const YANDEX_LYRICS_SIGN_KEY = 'p93jhgh689SBReK6ghtw62'
+const YANDEX_CLIENT_HEADER = 'YandexMusicAndroid/24023621'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 
@@ -429,6 +433,46 @@ export class YandexMusicProvider implements OnlineMusicProvider {
   }
 
   async getLyrics(track: Track): Promise<LyricResult> {
+    const token = this.token()
+    const trackId = String(track.extra?.yandexId || track.id || '').trim()
+    if (token && trackId) {
+      try {
+        const timestamp = Math.floor(Date.now() / 1000)
+        const sign = createHmac('sha256', YANDEX_LYRICS_SIGN_KEY)
+          .update(`${trackId}${timestamp}`)
+          .digest('base64')
+        const qs = new URLSearchParams({
+          format: 'LRC',
+          timeStamp: String(timestamp),
+          sign
+        })
+        const res = await fetch(
+          `${API}/tracks/${encodeURIComponent(trackId)}/lyrics?${qs.toString()}`,
+          {
+            headers: {
+              'User-Agent': UA,
+              'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER,
+              Authorization: `OAuth ${token}`
+            }
+          }
+        ).catch(() => null)
+        if (res && res.ok) {
+          const info = (await res.json().catch(() => null)) as any
+          const downloadUrl = String(info?.result?.downloadUrl || info?.result?.download_url || '')
+          if (downloadUrl) {
+            const rawRes = await fetch(downloadUrl, { headers: { 'User-Agent': UA } }).catch(() => null)
+            const raw = rawRes && rawRes.ok ? await rawRes.text().catch(() => '') : ''
+            const isStub = /подключите подписку|подписк[ау] на\s*плюс|subscribe to\s*plus/i.test(raw)
+            if (raw && !isStub) {
+              const lines = parseLrc(raw)
+              if (lines.length > 0) return { lines, raw, source: 'online' }
+            }
+          }
+        }
+      } catch {
+        // fall through to LRCLIB
+      }
+    }
     return fetchLrclibLyrics(track)
   }
 

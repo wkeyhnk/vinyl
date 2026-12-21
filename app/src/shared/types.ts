@@ -314,6 +314,31 @@ export interface AuthStatus {
   updatedAt?: number
 }
 
+export interface UpdateProgress {
+  percent: number
+  transferred: number
+  total: number
+  bytesPerSecond: number
+}
+
+export interface UpdateState {
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'downloading'
+    | 'ready'
+    | 'not-available'
+    | 'error'
+    | 'unsupported'
+  currentVersion: string
+  version?: string
+  releaseNotes?: string
+  releaseDate?: string
+  progress?: UpdateProgress
+  message?: string
+}
+
 export interface DeviceLoginSession {
   loginId: string
   userCode: string

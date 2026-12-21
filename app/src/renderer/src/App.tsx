@@ -5,6 +5,7 @@ import { AddToPlaylistModal } from './components/AddToPlaylistModal'
 import { AlbumDetail } from './components/AlbumDetail'
 import { ArtistDetail } from './components/ArtistDetail'
 import { AuthModal } from './components/AuthModal'
+import { UpdateModal } from './components/UpdateModal'
 import { FloatingDock } from './components/FloatingDock'
 import { LaunchSplash } from './components/LaunchSplash'
 import { LiquidGlassEngine } from './components/LiquidGlassEngine'
@@ -642,6 +643,9 @@ export const App: React.FC = () => {
           <AddToPlaylistModal />
         </>
       )}
+
+      {/* Update prompt */}
+      <UpdateModal />
 
       {/* Global Toast */}
       {toastMessage && <div className="toast-banner">{toastMessage}</div>}

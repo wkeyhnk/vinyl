@@ -340,8 +340,8 @@ export function getLineVocalEndTime(lines: LyricLine[], idx: number, trackDurati
 
 export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {
   if (lines.length === 0) return -1
-  // +0.11s perceptual lead compensates for frame paint + blur/focus transition so lyrics arrive right on vocal onset
-  const leadTime = currentTime + 0.11
+  // +0.12s perceptual lead compensates for audio output + frame paint + lyric transition
+  const leadTime = currentTime + 0.12
   if (leadTime < lines[0].time) return -1
 
   let lo = 0
