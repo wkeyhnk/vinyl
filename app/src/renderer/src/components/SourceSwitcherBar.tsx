@@ -26,9 +26,9 @@ export const SOURCE_META: Record<
     ringColor: 'rgba(255, 204, 0, 0.48)'
   },
   youtube: {
-    label: 'YouTube',
-    englishCode: 'YOUTUBE',
-    badgeText: 'YT',
+    label: 'YouTube Music',
+    englishCode: 'YOUTUBE MUSIC',
+    badgeText: 'YM',
     badgeBg: 'linear-gradient(135deg, #ff4b4b 0%, #cc0000 100%)',
     badgeColor: '#ffffff',
     glowColor: 'rgba(255, 0, 0, 0.3)',
@@ -51,6 +51,15 @@ export const SOURCE_META: Record<
     badgeColor: '#ffffff',
     glowColor: 'rgba(255, 85, 0, 0.3)',
     ringColor: 'rgba(255, 85, 0, 0.48)'
+  },
+  vk: {
+    label: 'VK Music',
+    englishCode: 'VK MUSIC',
+    badgeText: 'VK',
+    badgeBg: 'linear-gradient(135deg, #4c75a3 0%, #2787f5 100%)',
+    badgeColor: '#ffffff',
+    glowColor: 'rgba(39, 135, 245, 0.32)',
+    ringColor: 'rgba(39, 135, 245, 0.5)'
   },
   custom: {
     label: __t("Custom source"),

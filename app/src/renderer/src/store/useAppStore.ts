@@ -220,7 +220,6 @@ interface AppState {
   isFullscreen: boolean
   isFullscreenTransitioning: boolean
   isMiniOpen: boolean
-  isDynamicIslandOpen: boolean
   isDesktopLyricsOpen: boolean
   isDesktopLyricsLocked: boolean
   sleepTimer: SleepTimerState
@@ -547,7 +546,7 @@ let lastSnapshotSync = 0
 
 function syncMiniSnapshot(state: AppState, force = false): void {
   const now = Date.now()
-  const minInterval = state.isMiniOpen || state.isDynamicIslandOpen ? 500 : 5000
+  const minInterval = state.isMiniOpen ? 500 : 5000
   if (force || now - lastSnapshotSync >= minInterval) {
     lastSnapshotSync = now
     window.vinylAPI?.syncPlayerSnapshot({
@@ -652,6 +651,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     youtube: createEmptySpace('youtube'),
     spotify: createEmptySpace('spotify'),
     soundcloud: createEmptySpace('soundcloud'),
+    vk: createEmptySpace('vk'),
     custom: createEmptySpace('custom')
   },
   authStatuses: {
@@ -659,6 +659,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     youtube: { source: 'youtube', loggedIn: false },
     spotify: { source: 'spotify', loggedIn: false },
     soundcloud: { source: 'soundcloud', loggedIn: false },
+    vk: { source: 'vk', loggedIn: false },
     custom: { source: 'custom', loggedIn: false }
   },
   localFolders: [],
@@ -725,7 +726,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   isFullscreen: false,
   isFullscreenTransitioning: false,
   isMiniOpen: false,
-  isDynamicIslandOpen: false,
   isDesktopLyricsOpen: false,
   isDesktopLyricsLocked: false,
   sleepTimer: { mode: 'off', endsAt: null, remainingSec: 0, label: '' },
@@ -860,7 +860,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       isMaximized,
       isFullscreen,
       isMiniOpen,
-      isDynamicIslandOpen,
       isDesktopLyricsOpen,
       isDesktopLyricsLocked
     ] = await Promise.all([
@@ -868,7 +867,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.vinylAPI.isWindowMaximized(),
       window.vinylAPI.isWindowFullscreen(),
       window.vinylAPI.isMiniWidgetOpen(),
-      window.vinylAPI.isDynamicIslandOpen(),
       window.vinylAPI.isDesktopLyricsOpen(),
       window.vinylAPI.isDesktopLyricsLocked()
     ])
@@ -879,7 +877,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       isMaximized,
       isFullscreen,
       isMiniOpen,
-      isDynamicIslandOpen,
       isDesktopLyricsOpen,
       isDesktopLyricsLocked
     })
@@ -980,10 +977,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     window.vinylAPI.onMaximizedChanged((val) => set({ isMaximized: val }))
     window.vinylAPI.onFullscreenChanged((val) => set({ isFullscreen: val }))
     window.vinylAPI.onMiniVisibilityChanged((val) => set({ isMiniOpen: val }))
-    window.vinylAPI.onDynamicIslandVisibilityChanged((val) => {
-      set({ isDynamicIslandOpen: val })
-      if (val) syncMiniSnapshot(get(), true)
-    })
     window.vinylAPI.onRemoteSeek((sec) => {
       get().seekTo(sec)
     })

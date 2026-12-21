@@ -1,4 +1,4 @@
-import { app, dialog, ipcMain } from 'electron'
+import { app, dialog, ipcMain, shell } from 'electron'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import type {
@@ -21,7 +21,7 @@ import { setMainLanguage, tm } from './i18n'
 import type { ProviderRegistry } from './providers/registry'
 import type { VinylDatabase } from './storage/database'
 import { DiskCache } from './storage/diskCache'
-import type { IslandLyricsPayload, RemotePlayerCommand, WindowManager } from './windowManager'
+import type { RemotePlayerCommand, WindowManager } from './windowManager'
 
 export function registerIpcHandlers(deps: {
   db: VinylDatabase
@@ -120,31 +120,6 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle('window:isMiniOpen', () => {
     return windowManager.isMiniOpen()
-  })
-  ipcMain.handle('window:toggleDynamicIsland', () => {
-    return windowManager.toggleDynamicIsland()
-  })
-  ipcMain.handle('window:isDynamicIslandOpen', () => {
-    return windowManager.isDynamicIslandOpen()
-  })
-  ipcMain.on('window:setIslandMouseIgnore', (_e, ignore: boolean) => {
-    windowManager.setIslandMouseIgnore(Boolean(ignore))
-  })
-  ipcMain.on('window:beginIslandDrag', () => {
-    windowManager.beginIslandDrag()
-  })
-  ipcMain.on('window:endIslandDrag', () => {
-    windowManager.endIslandDrag()
-  })
-  ipcMain.on('window:previewIslandScale', (_e, scale: number) => {
-    windowManager.previewIslandScale(scale)
-  })
-
-  ipcMain.handle('window:centerDynamicIsland', () => {
-    return windowManager.centerDynamicIsland()
-  })
-  ipcMain.on('island:syncLyrics', (_e, payload: IslandLyricsPayload) => {
-    windowManager.updateIslandLyrics(payload)
   })
   ipcMain.on('player:remote-seek', (_e, sec: number) => {
     windowManager.dispatchRemoteSeek(sec)
@@ -356,7 +331,7 @@ export function registerIpcHandlers(deps: {
     }
 
     const candidatesToTry: MusicSource[] = ['local']
-    for (const src of ['yandex', 'youtube', 'spotify', 'soundcloud', 'custom'] as const) {
+    for (const src of ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk', 'custom'] as const) {
       if (src === track.source) continue
       try {
         const st = await registry.getOnline(src).getAuthStatus()
@@ -603,6 +578,19 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('auth:webFallback', (_e, source: OnlineSource) => {
     const provider = registry.getOnline(source)
     return provider.openWebLoginFallback ? provider.openWebLoginFallback() : provider.getAuthStatus()
+  })
+  ipcMain.handle('auth:deviceStart', (_e, source: OnlineSource) => {
+    const provider = registry.getOnline(source)
+    return provider.startDeviceLogin ? provider.startDeviceLogin() : null
+  })
+  ipcMain.handle('auth:devicePoll', (_e, source: OnlineSource, loginId: string) => {
+    const provider = registry.getOnline(source)
+    return provider.pollDeviceLogin ? provider.pollDeviceLogin(loginId) : { status: 'error', message: 'Not supported' }
+  })
+  ipcMain.handle('app:openExternal', async (_e, url: string) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
+    await shell.openExternal(url)
+    return true
   })
   ipcMain.handle('auth:setToken', async (_e, source: OnlineSource, token: string) => {
     const provider = registry.getOnline(source)

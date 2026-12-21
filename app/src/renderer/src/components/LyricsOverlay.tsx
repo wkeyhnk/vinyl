@@ -68,8 +68,8 @@ export function renderKaraokeLine(
   fallbackTokens?: KaraokeToken[],
   solidHighlight = true
 ): React.ReactNode {
-  // +0.07s perceptual visual-attack alignment so illumination lands right on vocal syllable onset
-  const visualTime = smoothTime + 0.07
+  // +0.035s perceptual visual-attack alignment so illumination lands right on vocal syllable onset
+  const visualTime = smoothTime + 0.035
 
   if (line.words && line.words.length > 0) {
     return line.words.map((w, wIdx) => {
@@ -86,7 +86,8 @@ export function renderKaraokeLine(
       const dur = Math.min(0.9, Math.max(0.04, w.duration))
       const localRatio = Math.max(0, Math.min(1, (visualTime - w.time) / dur))
       if (solidHighlight) {
-        const alpha = (0.42 + 0.58 * localRatio).toFixed(3)
+        const flash = 1 - Math.pow(1 - localRatio, 4)
+        const alpha = (0.42 + 0.58 * flash).toFixed(3)
         const color = `rgba(255,255,255,${alpha})`
         return (
           <React.Fragment key={wIdx}>
@@ -131,7 +132,8 @@ export function renderKaraokeLine(
       Math.min(1, (prog - tok.start) / Math.max(0.001, tok.end - tok.start))
     )
     if (solidHighlight) {
-      const alpha = (0.42 + 0.58 * localRatio).toFixed(3)
+      const flash = 1 - Math.pow(1 - localRatio, 4)
+      const alpha = (0.42 + 0.58 * flash).toFixed(3)
       const color = `rgba(255,255,255,${alpha})`
       return (
         <span

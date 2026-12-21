@@ -9,6 +9,8 @@ import type {
   CacheStats,
   CreatePlaylistResult,
   CustomSourceConfig,
+  DeviceLoginPollResult,
+  DeviceLoginSession,
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   ExploreFeed,
@@ -102,21 +104,6 @@ const vinylAPI = {
     ipcRenderer.invoke('window:setDesktopLyricsLocked', locked),
   isDesktopLyricsLocked: (): Promise<boolean> => ipcRenderer.invoke('window:isDesktopLyricsLocked'),
   showMainWindow: (): Promise<void> => ipcRenderer.invoke('window:showMain'),
-  toggleDynamicIsland: (): Promise<boolean> => ipcRenderer.invoke('window:toggleDynamicIsland'),
-  isDynamicIslandOpen: (): Promise<boolean> => ipcRenderer.invoke('window:isDynamicIslandOpen'),
-  setIslandMouseIgnore: (ignore: boolean): void =>
-    ipcRenderer.send('window:setIslandMouseIgnore', ignore),
-  beginIslandDrag: (): void => ipcRenderer.send('window:beginIslandDrag'),
-  endIslandDrag: (): void => ipcRenderer.send('window:endIslandDrag'),
-  previewIslandScale: (scale: number): void =>
-    ipcRenderer.send('window:previewIslandScale', scale),
-  centerDynamicIsland: (): Promise<boolean> =>
-    ipcRenderer.invoke('window:centerDynamicIsland'),
-  syncIslandLyrics: (payload: {
-    lines: LyricLine[]
-    showTranslation: boolean
-    lyricOffsetSec: number
-  }): void => ipcRenderer.send('island:syncLyrics', payload),
   sendRemoteSeek: (sec: number): void => ipcRenderer.send('player:remote-seek', sec),
 
   // Vinyl Song Notes
@@ -210,6 +197,11 @@ const vinylAPI = {
     ipcRenderer.invoke('auth:getStatus', source),
   openWebLoginFallback: (source: OnlineSource): Promise<AuthStatus> =>
     ipcRenderer.invoke('auth:webFallback', source),
+  startDeviceLogin: (source: OnlineSource): Promise<DeviceLoginSession | null> =>
+    ipcRenderer.invoke('auth:deviceStart', source),
+  pollDeviceLogin: (source: OnlineSource, loginId: string): Promise<DeviceLoginPollResult> =>
+    ipcRenderer.invoke('auth:devicePoll', source, loginId),
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('app:openExternal', url),
   setAuthToken: (source: OnlineSource, token: string): Promise<AuthStatus> =>
     ipcRenderer.invoke('auth:setToken', source, token),
   logout: (source: OnlineSource): Promise<void> => ipcRenderer.invoke('auth:logout', source),
@@ -268,51 +260,6 @@ const vinylAPI = {
     ipcRenderer.on('mini:visibility-changed', handler)
     return () => {
       ipcRenderer.removeListener('mini:visibility-changed', handler)
-    }
-  },
-  onDynamicIslandVisibilityChanged: (cb: (open: boolean) => void) => {
-    const handler = (_e: unknown, val: boolean) => cb(val)
-    ipcRenderer.on('island:visibility-changed', handler)
-    return () => {
-      ipcRenderer.removeListener('island:visibility-changed', handler)
-    }
-  },
-  onIslandSettingsSync: (cb: (settings: AppSettings) => void) => {
-    const handler = (_e: unknown, s: AppSettings) => cb(s)
-    ipcRenderer.on('island:settings-sync', handler)
-    return () => {
-      ipcRenderer.removeListener('island:settings-sync', handler)
-    }
-  },
-  onIslandScalePreview: (cb: (scale: number) => void) => {
-    const handler = (_e: unknown, scale: number) => cb(scale)
-    ipcRenderer.on('island:scale-preview', handler)
-    return () => {
-      ipcRenderer.removeListener('island:scale-preview', handler)
-    }
-  },
-  onIslandLyricsSync: (
-    cb: (payload: { lines: LyricLine[]; showTranslation: boolean; lyricOffsetSec: number }) => void
-  ) => {
-    const handler = (
-      _e: unknown,
-      payload: { lines: LyricLine[]; showTranslation: boolean; lyricOffsetSec: number }
-    ) => cb(payload)
-    ipcRenderer.on('island:lyrics-sync', handler)
-    return () => {
-      ipcRenderer.removeListener('island:lyrics-sync', handler)
-    }
-  },
-  onIslandDockState: (
-    cb: (state: { docked: boolean; magnetPreview: boolean; justSnapped?: boolean }) => void
-  ) => {
-    const handler = (
-      _e: unknown,
-      state: { docked: boolean; magnetPreview: boolean; justSnapped?: boolean }
-    ) => cb(state)
-    ipcRenderer.on('island:dock-state', handler)
-    return () => {
-      ipcRenderer.removeListener('island:dock-state', handler)
     }
   },
   onRemoteSeek: (cb: (sec: number) => void) => {

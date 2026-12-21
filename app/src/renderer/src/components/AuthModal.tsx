@@ -1,12 +1,15 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Check,
+  Copy,
   Disc3,
+  ExternalLink,
   FolderPlus,
   Globe,
   HardDrive,
   Loader2,
+  LogIn,
   LogOut,
   RefreshCw,
   Server,
@@ -14,7 +17,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { CustomSourceProtocol, MusicSource, OnlineSource } from '../../../shared/types'
+import type { CustomSourceProtocol, DeviceLoginSession, MusicSource, OnlineSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SOURCE_META } from './SourceSwitcherBar'
 
@@ -23,6 +26,7 @@ const ORDERED_SOURCES: MusicSource[] = [
   'youtube',
   'spotify',
   'soundcloud',
+  'vk',
   'custom',
   'local'
 ]
@@ -51,6 +55,8 @@ export const AuthModal: React.FC = () => {
   const [syncing, setSyncing] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+  const [yandexDevice, setYandexDevice] = useState<DeviceLoginSession | null>(null)
+  const yandexPollRef = useRef('')
 
   // Custom source form
   const [editingCustom, setEditingCustom] = useState(false)
@@ -90,14 +96,13 @@ export const AuthModal: React.FC = () => {
     }
   }, [showSourceHub, selectedSource])
 
-  if (!showSourceHub) return null
-
   const meta = SOURCE_META[selectedSource]
   const isOnline = selectedSource !== 'local'
   const onlineSource = isOnline ? (selectedSource as OnlineSource) : null
   const onlineAuth = onlineSource ? authStatuses[onlineSource] : null
   const isCustom = selectedSource === 'custom'
   const isAnon = onlineSource ? ANON_SOURCES.includes(onlineSource) : false
+  const isAnonymous = onlineAuth?.loginMethod === 'anonymous'
   const isLoggedIn = Boolean(onlineAuth?.loggedIn)
 
   const selectSource = (src: MusicSource) => {
@@ -177,17 +182,58 @@ export const AuthModal: React.FC = () => {
     }
   }
 
-  const handleSpotifyLogin = async () => {
-    setBusy('spotify')
+  const handleWebLogin = async (src: OnlineSource) => {
+    setBusy(src)
     setFeedback(null)
     try {
-      await window.vinylAPI.openWebLoginFallback('spotify')
+      await window.vinylAPI.openWebLoginFallback(src)
       await refreshAuthStatuses()
-      await activateAndRefresh('spotify')
+      await activateAndRefresh(src)
     } catch (err) {
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : __t("Spotify login failed") })
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : __t("Sign-in failed") })
     } finally {
       setBusy(null)
+    }
+  }
+
+  const cancelYandexDevice = () => {
+    yandexPollRef.current = ''
+    setYandexDevice(null)
+    setBusy((cur) => (cur === 'yandex-device' ? null : cur))
+  }
+
+  const handleYandexDeviceStart = async () => {
+    setBusy('yandex-device')
+    setFeedback(null)
+    try {
+      const session = await window.vinylAPI.startDeviceLogin('yandex')
+      if (!session) throw new Error(__t("Could not start Yandex sign-in"))
+      yandexPollRef.current = session.loginId
+      setYandexDevice(session)
+      await window.vinylAPI.openExternal(session.verificationUrl)
+      const poll = async (): Promise<void> => {
+        if (yandexPollRef.current !== session.loginId) return
+        const res = await window.vinylAPI.pollDeviceLogin('yandex', session.loginId)
+        if (yandexPollRef.current !== session.loginId) return
+        if (res.status === 'pending') {
+          setTimeout(() => void poll(), Math.max(2, session.interval) * 1000)
+          return
+        }
+        yandexPollRef.current = ''
+        setYandexDevice(null)
+        setBusy(null)
+        if (res.status === 'ok') {
+          await refreshAuthStatuses()
+          await activateAndRefresh('yandex')
+        } else {
+          setFeedback({ ok: false, text: res.message || __t("Sign-in failed") })
+        }
+      }
+      setTimeout(() => void poll(), Math.max(2, session.interval) * 1000)
+    } catch (err) {
+      setBusy(null)
+      setYandexDevice(null)
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : __t("Could not start Yandex sign-in") })
     }
   }
 
@@ -225,6 +271,8 @@ export const AuthModal: React.FC = () => {
   }
 
   const showCustomForm = isCustom && (!isLoggedIn || editingCustom)
+
+  if (!showSourceHub) return null
 
   return (
     <div className="modal-backdrop source-hub-backdrop" onClick={closeSourceHub}>
@@ -497,15 +545,40 @@ export const AuthModal: React.FC = () => {
               <div className="source-hub-info">
                 <span className="source-hub-status-chip connected">
                   <i className="source-hub-led" />
-                  {isAnon ? __t("Available without login") : __t("Connected")}
+                  {isAnonymous ? __t("Available without login") : __t("Connected")}
                 </span>
                 <div className="source-hub-nickname">{onlineAuth.profile.nickname}</div>
                 <div className="source-hub-submeta">
                   {meta.label}
-                  {onlineAuth.profile.userId && !isAnon ? ` · ${onlineAuth.profile.userId}` : ''}
+                  {onlineAuth.profile.userId && !isAnonymous ? ` · ${onlineAuth.profile.userId}` : ''}
                 </div>
+                {isAnonymous && isAnon && (
+                  <div className="source-hub-submeta" style={{ marginTop: 8 }}>
+                    {onlineSource === 'youtube'
+                      ? __t("Sign in to YouTube Music to see your liked music and playlists.")
+                      : __t("Sign in to SoundCloud to see your likes and playlists.")}
+                  </div>
+                )}
                 <div className="source-hub-actions">
-                  <button className="source-hub-btn primary" disabled={syncing} onClick={() => void handleSyncData()}>
+                  {isAnonymous && isAnon && onlineSource && (
+                    <button
+                      className="source-hub-btn primary"
+                      disabled={busy === onlineSource}
+                      onClick={() => void handleWebLogin(onlineSource)}
+                    >
+                      {busy === onlineSource ? (
+                        <Loader2 size={14} className="dock-mini-cover spinning" />
+                      ) : (
+                        <LogIn size={14} />
+                      )}
+                      <span>
+                        {onlineSource === 'youtube'
+                          ? __t("Sign in to YouTube Music")
+                          : __t("Sign in to SoundCloud")}
+                      </span>
+                    </button>
+                  )}
+                  <button className="source-hub-btn" disabled={syncing} onClick={() => void handleSyncData()}>
                     <RefreshCw size={14} className={syncing ? 'dock-mini-cover spinning' : ''} />
                     <span>{syncing ? __t("Refreshing…") : __t("Refresh")}</span>
                   </button>
@@ -515,39 +588,102 @@ export const AuthModal: React.FC = () => {
                       <span>{__t("Edit")}</span>
                     </button>
                   )}
-                  {!isAnon && (
+                  {!isAnonymous && onlineSource && (
                     <button className="source-hub-btn danger" onClick={() => void handleLogout()}>
                       <LogOut size={14} />
                       <span>{isCustom ? __t("Disconnect") : __t("Log out")}</span>
                     </button>
                   )}
                 </div>
+                {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
               </div>
             </div>
           ) : (
             <div className="source-hub-content">
               <div className="source-hub-info">
                 {onlineSource === 'yandex' && (
-                  <form onSubmit={(e) => void handleConnectYandexToken(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <>
                     <div className="source-hub-submeta">
-                      {__t("Paste your Yandex Music OAuth token. The token is stored only on this computer.")}
+                      {__t("Sign in with your Yandex account — confirm the code on the Yandex page.")}
                     </div>
-                    <textarea
-                      className="custom-source-input"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder={__t("Paste Yandex Music OAuth token")}
-                      rows={3}
-                      style={{ resize: 'vertical', minHeight: 72 }}
-                    />
-                    {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
-                    <div className="source-hub-actions">
-                      <button type="submit" className="source-hub-btn primary" disabled={busy === 'yandex'}>
-                        {busy === 'yandex' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Check size={14} />}
-                        <span>{__t("Connect")}</span>
-                      </button>
+                    {yandexDevice ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
+                        <div style={{ fontSize: 12, opacity: 0.72 }}>{__t("Confirmation code")}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <strong style={{ fontSize: 26, letterSpacing: '0.12em', fontFamily: 'monospace' }}>
+                            {yandexDevice.userCode}
+                          </strong>
+                          <button
+                            type="button"
+                            className="source-hub-btn"
+                            onClick={() => void navigator.clipboard?.writeText(yandexDevice.userCode)}
+                          >
+                            <Copy size={14} />
+                            <span>{__t("Copy code")}</span>
+                          </button>
+                        </div>
+                        <div className="source-hub-actions">
+                          <button
+                            type="button"
+                            className="source-hub-btn primary"
+                            onClick={() => void window.vinylAPI.openExternal(yandexDevice.verificationUrl)}
+                          >
+                            <ExternalLink size={14} />
+                            <span>{__t("Open Yandex sign-in page")}</span>
+                          </button>
+                          <button type="button" className="source-hub-btn" onClick={cancelYandexDevice}>
+                            <span>{__t("Cancel")}</span>
+                          </button>
+                        </div>
+                        <div className="source-hub-submeta">{__t("Waiting for confirmation…")}</div>
+                      </div>
+                    ) : (
+                      <div className="source-hub-actions" style={{ marginTop: 12 }}>
+                        <button
+                          type="button"
+                          className="source-hub-btn primary"
+                          disabled={busy === 'yandex-device'}
+                          onClick={() => void handleYandexDeviceStart()}
+                        >
+                          {busy === 'yandex-device' ? (
+                            <Loader2 size={14} className="dock-mini-cover spinning" />
+                          ) : (
+                            <LogIn size={14} />
+                          )}
+                          <span>{__t("Sign in with Yandex")}</span>
+                        </button>
+                      </div>
+                    )}
+                    <div className="settings-panel-divider" />
+                    <div className="source-hub-submeta">
+                      {__t("Or paste your Yandex Music OAuth token. The token is stored only on this computer.")}
                     </div>
-                  </form>
+                    <form onSubmit={(e) => void handleConnectYandexToken(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                      <textarea
+                        className="custom-source-input"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder={__t("Paste Yandex Music OAuth token")}
+                        rows={3}
+                        style={{ resize: 'vertical', minHeight: 72 }}
+                      />
+                      {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
+                      <div className="source-hub-actions">
+                        <button type="submit" className="source-hub-btn primary" disabled={busy === 'yandex'}>
+                          {busy === 'yandex' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Check size={14} />}
+                          <span>{__t("Connect with token")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="source-hub-btn"
+                          onClick={() => void window.vinylAPI.openExternal('https://ym-token.marshal.dev/')}
+                        >
+                          <ExternalLink size={14} />
+                          <span>{__t("How to get a token")}</span>
+                        </button>
+                      </div>
+                    </form>
+                  </>
                 )}
                 {onlineSource === 'spotify' && (
                   <>
@@ -556,9 +692,27 @@ export const AuthModal: React.FC = () => {
                     </div>
                     {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
                     <div className="source-hub-actions">
-                      <button className="source-hub-btn primary" disabled={busy === 'spotify'} onClick={() => void handleSpotifyLogin()}>
+                      <button className="source-hub-btn primary" disabled={busy === 'spotify'} onClick={() => void handleWebLogin('spotify')}>
                         {busy === 'spotify' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Globe size={14} />}
                         <span>{__t("Open Spotify login")}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+                {onlineSource === 'vk' && (
+                  <>
+                    <div className="source-hub-submeta">
+                      {__t("Sign in to VK to access your music library, playlists and recent tracks.")}
+                    </div>
+                    {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
+                    <div className="source-hub-actions">
+                      <button
+                        className="source-hub-btn primary"
+                        disabled={busy === 'vk'}
+                        onClick={() => void handleWebLogin('vk')}
+                      >
+                        {busy === 'vk' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <LogIn size={14} />}
+                        <span>{__t("Sign in with VK")}</span>
                       </button>
                     </div>
                   </>
@@ -567,7 +721,7 @@ export const AuthModal: React.FC = () => {
                   <>
                     <div className="source-hub-submeta">
                       {onlineSource === 'youtube'
-                        ? __t("YouTube works without login. yt-dlp is required for audio streaming.")
+                        ? __t("YouTube Music works without login. yt-dlp is required for audio streaming.")
                         : __t("SoundCloud works without login: search and play public tracks.")}
                     </div>
                     <div className="source-hub-actions">

@@ -4,6 +4,7 @@ export type MusicSource =
   | 'youtube'
   | 'spotify'
   | 'soundcloud'
+  | 'vk'
   | 'custom'
 
 export type OnlineSource = Exclude<MusicSource, 'local'>
@@ -13,6 +14,7 @@ export const ALL_ONLINE_SOURCES: OnlineSource[] = [
   'youtube',
   'spotify',
   'soundcloud',
+  'vk',
   'custom'
 ]
 
@@ -71,8 +73,6 @@ export type ClockScreensaverStyle =
   | 'frosted-crystal'
   | 'porcelain'
   | 'dot-matrix'
-
-export type DynamicIslandSkin = 'classic' | 'vinyl-peek' | 'ribbon'
 
 export type EqPresetId = 'flat' | 'vinyl_warm' | 'tube' | 'late_night' | 'vocal' | 'live' | 'custom'
 
@@ -314,6 +314,20 @@ export interface AuthStatus {
   updatedAt?: number
 }
 
+export interface DeviceLoginSession {
+  loginId: string
+  userCode: string
+  verificationUrl: string
+  interval: number
+  expiresIn: number
+}
+
+export interface DeviceLoginPollResult {
+  status: 'pending' | 'ok' | 'expired' | 'error'
+  auth?: AuthStatus
+  message?: string
+}
+
 export interface QrLoginSession {
   source: OnlineSource
   sessionId: string
@@ -422,13 +436,7 @@ export interface AppSettings {
   collageCursorAutoHide?: boolean
   /** Idle seconds before hiding mouse cursor on the Album Wall (1..15s, default 3s) */
   collageCursorHideSec?: number
-  /** Whether the system-wide top Dynamic Island floating bar is enabled */
-  dynamicIslandEnabled?: boolean
-  /** Dynamic Island scale percentage (50..120, default 100) */
-  dynamicIslandScale?: number
-  /** Dynamic Island visual skin: classic notch/pill, top vinyl-peek half-disc, or ultra-slim glass ribbon */
-  dynamicIslandSkin?: DynamicIslandSkin
-  /** Lyric font weight (300..700, default 600) for Dynamic Island & Player stage lyrics */
+  /** Lyric font weight (300..700, default 600) for Player stage lyrics */
   lyricFontWeight?: number
   /** Whether Daily Vinyl Unbox shrink-wrap modal auto-opens once per day (default true) */
   dailyUnboxEnabled?: boolean
@@ -597,9 +605,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   collageDriftDirection: 'horizontal',
   collageCursorAutoHide: true,
   collageCursorHideSec: 3,
-  dynamicIslandEnabled: false,
-  dynamicIslandScale: 100,
-  dynamicIslandSkin: 'classic',
   lyricFontWeight: 600,
   dailyUnboxEnabled: true,
   hasCompletedOnboarding: false

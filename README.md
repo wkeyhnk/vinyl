@@ -27,11 +27,12 @@
 ## Features
 
 - **Local library** — FLAC, WAV, MP3, M4A and OGG with sidecar `.lrc` lyrics, folder scanning and album artwork.
-- **Online sources** — Yandex Music, YouTube, Spotify, SoundCloud and a custom source (Subsonic/Navidrome or a JSON API).
-- **Karaoke lyrics** — word-level highlighting across the player, cinema mode, clock screensaver, Dynamic Island, desktop lyrics and full-screen clips, plus live translations.
+- **Online sources** — Yandex Music, YouTube Music, Spotify, SoundCloud, VK Music and a custom source (Subsonic/Navidrome or a JSON API).
+- **Accounts and personal libraries** — sign in through the app to Yandex Music, YouTube Music, SoundCloud and VK Music; logged-in sources open on your own likes, playlists and recent tracks.
+- **Karaoke lyrics** — word-level highlighting across the player, cinema mode, clock screensaver, desktop lyrics and full-screen clips, plus live translations.
 - **Full-screen clips** — local music videos from `.clips/` with original clip audio, smooth crossfade and per-word subtitles.
 - **Vinyl playback** — a 3D turntable with a spinning record, animated tonearm and a liquid-glass dock that adapts to the album palette.
-- **Liquid glass visuals** — 3D record shelf, album wall, Cover Flow, color wheel, clock screensaver, mini widget and Dynamic Island.
+- **Liquid glass visuals** — 3D record shelf, album wall, Cover Flow, color wheel, clock screensaver and mini widget.
 - **Sound** — 10-band equalizer, vinyl crackle, needle-drop sound effects, DSP effects and an audio output picker.
 - **Multilingual interface** — switch the interface language in Settings; menus, tray and dialogs follow the selected language.
 
@@ -134,10 +135,11 @@ npm run dev
 
 ## Online sources
 
-- **YouTube** — requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows; install it from your distribution's package manager or from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp)). Override the binary path with `VINYL_YTDLP_PATH`.
-- **Yandex Music** — paste a Yandex Music OAuth token in the Sources window; without a token, only 30-second previews are available.
+- **YouTube Music** — searches the YouTube Music catalog (songs and albums, without regular YouTube videos). Requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows; install it from your distribution's package manager or from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp)). Override the binary path with `VINYL_YTDLP_PATH`. Sign in through the app to load your liked music and playlists; without sign-in the catalog remains available.
+- **Yandex Music** — sign in through the app with the Yandex confirmation code, or paste a Yandex Music OAuth token in the Sources window (a [token helper](https://ym-token.marshal.dev/) link is built in); without an account only 30-second previews are available.
 - **Spotify** — sign in through the official Spotify page in a separate window; Vinyl plays the official preview stream and looks for the full track in your other connected sources.
-- **SoundCloud** — works without sign-in; progressive streams play directly and HLS streams are transcoded with `ffmpeg` (must be installed on your system).
+- **SoundCloud** — sign in through the app to load your likes and playlists; works without sign-in as well. Progressive streams play directly and HLS streams are transcoded with `ffmpeg` (must be installed on your system).
+- **VK Music** — sign in through the app to load your music library, playlists and recent tracks; audio streams through VK's web music endpoint.
 - **Custom source** — Subsonic/Navidrome (OpenSubsonic) or a JSON API exposing `/albums`, `/playlists`, `/search?q=`, `/stream/:id` and optionally `/lyrics/:id`.
 
 ## Local library

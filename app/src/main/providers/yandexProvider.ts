@@ -4,6 +4,8 @@ import type {
   ArtistDetail,
   AudioQuality,
   AuthStatus,
+  DeviceLoginPollResult,
+  DeviceLoginSession,
   ExploreFeed,
   LyricResult,
   Playlist,
@@ -17,6 +19,10 @@ import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
 
 const API = 'https://api.music.yandex.net'
+const YANDEX_OAUTH_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
+const YANDEX_OAUTH_CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300'
+const YANDEX_DEVICE_CODE_URL = 'https://oauth.yandex.ru/device/code'
+const YANDEX_DEVICE_TOKEN_URL = 'https://oauth.yandex.ru/token'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 
@@ -96,6 +102,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
   readonly source = 'yandex' as const
   private readonly ctx: ProviderContext
   private accountCache: { uid: string; name: string; avatar?: string } | null = null
+  private pendingDeviceLogins = new Map<string, { deviceCode: string; expiresAt: number }>()
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
@@ -174,6 +181,81 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       profile: { ...profile, ...(account?.avatar ? { avatarUrl: account.avatar } : {}) },
       loginMethod: 'token',
       updatedAt: now
+    }
+  }
+
+  async startDeviceLogin(): Promise<DeviceLoginSession> {
+    const deviceId = Array.from({ length: 16 }, () => Math.floor(Math.random() * 36).toString(36)).join('')
+    const body = new URLSearchParams({
+      client_id: YANDEX_OAUTH_CLIENT_ID,
+      device_id: deviceId,
+      device_name: 'Vinyl Music Player'
+    })
+    const res = await fetch(YANDEX_DEVICE_CODE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: body.toString()
+    }).catch(() => null)
+    const json = (res ? await res.json().catch(() => ({})) : {}) as any
+    if (!res || !res.ok || !json.device_code || !json.user_code) {
+      throw new Error(
+        String(json.error_description || json.error || 'Не удалось запустить вход через Яндекс')
+      )
+    }
+    const loginId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+    const expiresIn = Number(json.expires_in ?? 300)
+    this.pendingDeviceLogins.set(loginId, {
+      deviceCode: String(json.device_code),
+      expiresAt: Date.now() + expiresIn * 1000
+    })
+    return {
+      loginId,
+      userCode: String(json.user_code),
+      verificationUrl: String(json.verification_url || 'https://ya.ru/device'),
+      interval: Math.max(2, Number(json.interval ?? 5)),
+      expiresIn
+    }
+  }
+
+  async pollDeviceLogin(loginId: string): Promise<DeviceLoginPollResult> {
+    const pending = this.pendingDeviceLogins.get(loginId)
+    if (!pending) return { status: 'expired', message: 'Сессия входа истекла' }
+    if (Date.now() > pending.expiresAt) {
+      this.pendingDeviceLogins.delete(loginId)
+      return { status: 'expired', message: 'Время ожидания входа истекло' }
+    }
+    const body = new URLSearchParams({
+      grant_type: 'device_code',
+      code: pending.deviceCode,
+      client_id: YANDEX_OAUTH_CLIENT_ID,
+      client_secret: YANDEX_OAUTH_CLIENT_SECRET
+    })
+    const res = await fetch(YANDEX_DEVICE_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: body.toString()
+    }).catch(() => null)
+    const json = (res ? await res.json().catch(() => ({})) : {}) as any
+    if (res && res.ok && typeof json.access_token === 'string' && json.access_token) {
+      this.pendingDeviceLogins.delete(loginId)
+      const auth = await this.setToken(json.access_token)
+      return { status: 'ok', auth }
+    }
+    const error = String(json.error || '')
+    if (error === 'authorization_pending' || error === 'slow_down') {
+      return { status: 'pending' }
+    }
+    if (error === 'expired_token') {
+      this.pendingDeviceLogins.delete(loginId)
+      return { status: 'expired', message: 'Время ожидания входа истекло' }
+    }
+    if (error === 'access_denied') {
+      this.pendingDeviceLogins.delete(loginId)
+      return { status: 'error', message: 'Вход отклонён' }
+    }
+    return {
+      status: 'error',
+      message: String(json.error_description || json.error || 'Ошибка входа через Яндекс')
     }
   }
 

@@ -12,7 +12,7 @@ import {
   Tray,
   type NativeImage
 } from 'electron'
-import { islandBounds, menuBarDisc } from './macOS'
+import { menuBarDisc } from './macOS'
 import { tm } from './i18n'
 import type { VinylDatabase } from './storage/database'
 import {
@@ -143,18 +143,6 @@ export type RemotePlayerCommand =
   | 'openArtist'
   | 'toggleLike'
 
-export interface IslandLyricsPayload {
-  lines: LyricLine[]
-  showTranslation: boolean
-  lyricOffsetSec: number
-}
-
-export interface IslandDockState {
-  docked: boolean
-  magnetPreview: boolean
-  justSnapped?: boolean
-}
-
 interface SmtcSink {
   updateSnapshot: (snapshot: PlayerSnapshot) => void
 }
@@ -162,7 +150,6 @@ interface SmtcSink {
 export class WindowManager {
   private mainWindow: BrowserWindow | null = null
   private miniWindow: BrowserWindow | null = null
-  private islandWindow: BrowserWindow | null = null
   private lyricsWindow: BrowserWindow | null = null
   private tray: Tray | null = null
   private smtc: SmtcSink | null = null
@@ -174,17 +161,6 @@ export class WindowManager {
   private lastTraySig = ''
   private lyricsLocked = false
   private lastSettings: AppSettings = DEFAULT_APP_SETTINGS
-  private lastIslandPos: { x: number; y: number } | null = null
-  private islandDocked = true
-  private islandMagnetPreview = false
-  private islandSnapTimer: NodeJS.Timeout | null = null
-  private islandDragTimer: NodeJS.Timeout | null = null
-  private islandDragOffset: { x: number; y: number } | null = null
-  private lastIslandLyrics: IslandLyricsPayload = {
-    lines: [],
-    showTranslation: true,
-    lyricOffsetSec: 0
-  }
   private readonly icon: NativeImage
   private lastSnapshot: PlayerSnapshot = {
     track: null,
@@ -268,7 +244,6 @@ export class WindowManager {
 
     win.once('ready-to-show', () => {
       win.show()
-      if (process.platform === 'darwin' && settings.dynamicIslandEnabled) this.setDynamicIslandOpen(true)
     })
 
     win.on('maximize', () => {
@@ -393,329 +368,6 @@ export class WindowManager {
 
   isMiniOpen(): boolean {
     return Boolean(this.miniWindow && !this.miniWindow.isDestroyed())
-  }
-
-  toggleDynamicIsland(): boolean {
-    const open = this.setDynamicIslandOpen(!this.isDynamicIslandOpen())
-    this.preferences.saveSettings({ dynamicIslandEnabled: open })
-    return open
-  }
-
-  setDynamicIslandOpen(open: boolean): boolean {
-    if (!open) {
-      if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-        this.islandWindow.close()
-        this.islandWindow = null
-      }
-      this.mainWindow?.webContents.send('island:visibility-changed', false)
-      this.refreshTrayMenu()
-      return false
-    }
-
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.showInactive()
-      this.mainWindow?.webContents.send('island:visibility-changed', true)
-      this.refreshTrayMenu()
-      return true
-    }
-
-    const bounds = islandBounds(screen.getPrimaryDisplay())
-    const winW = 560
-    const winH = 200
-    const initX = this.lastIslandPos
-      ? this.lastIslandPos.x | 0
-      : Math.round(bounds.x + (bounds.width - winW) / 2) | 0
-    const initY = this.lastIslandPos ? this.lastIslandPos.y | 0 : bounds.y | 0
-    const island = new BrowserWindow({
-      width: winW,
-      height: winH,
-      x: initX,
-      y: initY,
-      frame: false,
-      thickFrame: false,
-      roundedCorners: false,
-      transparent: true,
-      backgroundColor: '#00000000',
-      alwaysOnTop: true,
-      focusable: false,
-      resizable: false,
-      maximizable: false,
-      minimizable: false,
-      skipTaskbar: true,
-      hasShadow: false,
-      icon: this.icon,
-      webPreferences: {
-        preload: join(__dirname, '../preload/index.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: false
-      }
-    })
-
-    this.islandWindow = island
-    island.setAlwaysOnTop(true, 'screen-saver')
-    island.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-    island.setIgnoreMouseEvents(true, { forward: true })
-
-    island.on('closed', () => {
-      if (this.islandSnapTimer) {
-        clearInterval(this.islandSnapTimer)
-        this.islandSnapTimer = null
-      }
-      if (this.islandDragTimer) {
-        clearInterval(this.islandDragTimer)
-        this.islandDragTimer = null
-      }
-      this.islandWindow = null
-      this.islandDragOffset = null
-      this.islandMagnetPreview = false
-      this.mainWindow?.webContents.send('island:visibility-changed', false)
-      this.refreshTrayMenu()
-    })
-
-    const devUrl = this.getRendererUrl('island')
-    if (devUrl) {
-      island.loadURL(devUrl)
-    } else {
-      island.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'island' })
-    }
-
-    island.webContents.once('did-finish-load', () => {
-      island.webContents.send('player:snapshot', this.lastSnapshot)
-      island.webContents.send('island:settings-sync', this.lastSettings)
-      island.webContents.send('island:lyrics-sync', this.lastIslandLyrics)
-      island.webContents.send('island:dock-state', {
-        docked: this.islandDocked,
-        magnetPreview: false
-      })
-    })
-
-    this.mainWindow?.webContents.send('island:visibility-changed', true)
-    this.refreshTrayMenu()
-    return true
-  }
-
-  isDynamicIslandOpen(): boolean {
-    return Boolean(this.islandWindow && !this.islandWindow.isDestroyed())
-  }
-
-  setIslandMouseIgnore(ignore: boolean): void {
-    if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-    this.islandWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true })
-  }
-
-  private emitIslandDockState(state: IslandDockState): void {
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.webContents.send('island:dock-state', state)
-    }
-  }
-
-  beginIslandDrag(): void {
-    if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-    if (this.islandSnapTimer) {
-      clearInterval(this.islandSnapTimer)
-      this.islandSnapTimer = null
-    }
-    if (this.islandDragTimer) {
-      clearInterval(this.islandDragTimer)
-      this.islandDragTimer = null
-    }
-    // Use native OS DIP cursor coordinates directly (100% immune to Windows DPI scaling & feedback drift!)
-    const cursor = screen.getCursorScreenPoint()
-    const [wx, wy] = this.islandWindow.getPosition()
-    this.islandDragOffset = { x: (wx - cursor.x) | 0, y: (wy - cursor.y) | 0 }
-
-    let lastX = wx | 0
-    let lastY = wy | 0
-    this.islandDragTimer = setInterval(() => {
-      if (!this.islandWindow || this.islandWindow.isDestroyed() || !this.islandDragOffset) {
-        if (this.islandDragTimer) {
-          clearInterval(this.islandDragTimer)
-          this.islandDragTimer = null
-        }
-        return
-      }
-      const pt = screen.getCursorScreenPoint()
-      const display = screen.getDisplayNearestPoint(pt)
-      const topEdge = Math.round(islandBounds(display).y) | 0
-      const FLOAT_PAD = 22
-
-      const nx = Math.round(pt.x + this.islandDragOffset.x) | 0
-      let ny = Math.round(pt.y + this.islandDragOffset.y) | 0
-
-      if (this.islandDocked) {
-        if (ny > topEdge + 32) {
-          this.islandDocked = false
-          this.islandMagnetPreview = false
-          this.islandDragOffset.y = (this.islandDragOffset.y - FLOAT_PAD) | 0
-          ny = (ny - FLOAT_PAD) | 0
-          this.emitIslandDockState({ docked: false, magnetPreview: false })
-        } else {
-          ny = topEdge
-        }
-      } else {
-        const pillTopY = ny + FLOAT_PAD
-        if (pillTopY < topEdge) {
-          ny = (topEdge - FLOAT_PAD) | 0
-        }
-        const nextPreview = ny + FLOAT_PAD <= topEdge + 40
-        if (nextPreview !== this.islandMagnetPreview) {
-          this.islandMagnetPreview = nextPreview
-          this.emitIslandDockState({ docked: false, magnetPreview: nextPreview })
-        }
-      }
-
-      if (nx !== lastX || ny !== lastY) {
-        lastX = nx
-        lastY = ny
-        this.islandWindow.setPosition(nx, ny, false)
-        this.lastIslandPos = { x: nx, y: ny }
-      }
-    }, 8)
-  }
-
-  previewIslandScale(scale: number): void {
-    if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-    const clamped = Math.max(50, Math.min(120, Math.round(scale)))
-    this.islandWindow.webContents.send('island:scale-preview', clamped)
-  }
-
-  centerDynamicIsland(): boolean {
-    if (this.islandDragTimer) {
-      clearInterval(this.islandDragTimer)
-      this.islandDragTimer = null
-    }
-    if (this.islandSnapTimer) {
-      clearInterval(this.islandSnapTimer)
-      this.islandSnapTimer = null
-    }
-    this.islandDragOffset = null
-    this.islandMagnetPreview = false
-
-    const display =
-      this.mainWindow && !this.mainWindow.isDestroyed()
-        ? screen.getDisplayMatching(this.mainWindow.getBounds())
-        : screen.getPrimaryDisplay()
-    const bounds = islandBounds(display)
-
-    if (!this.islandWindow || this.islandWindow.isDestroyed()) {
-      this.lastIslandPos = null
-      this.islandDocked = true
-      return false
-    }
-
-    const [winW] = this.islandWindow.getSize()
-    const [rawStartX, rawStartY] = this.islandWindow.getPosition()
-    const startX = Math.round(rawStartX) | 0
-    const startY = Math.round(rawStartY) | 0
-    const targetX = Math.round(bounds.x + (bounds.width - winW) / 2) | 0
-    const targetY = Math.round(bounds.y) | 0
-
-    const finishCenter = () => {
-      if (this.islandSnapTimer) {
-        clearInterval(this.islandSnapTimer)
-        this.islandSnapTimer = null
-      }
-      if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-      this.islandDocked = true
-      this.lastIslandPos = { x: targetX, y: targetY }
-      this.islandWindow.setPosition(targetX, targetY, false)
-      this.emitIslandDockState({ docked: true, magnetPreview: false, justSnapped: true })
-    }
-
-    if (Math.abs(startX - targetX) <= 2 && Math.abs(startY - targetY) <= 2) {
-      finishCenter()
-      return true
-    }
-
-    const startTime = Date.now()
-    const durationMs = 190
-    this.islandSnapTimer = setInterval(() => {
-      if (!this.islandWindow || this.islandWindow.isDestroyed()) {
-        if (this.islandSnapTimer) clearInterval(this.islandSnapTimer)
-        this.islandSnapTimer = null
-        return
-      }
-      const t = Math.min(1, (Date.now() - startTime) / durationMs)
-      const ease = 1 - Math.pow(1 - t, 3)
-      const curX = Math.round(startX + (targetX - startX) * ease) | 0
-      const curY = Math.round(startY + (targetY - startY) * ease) | 0
-      this.islandWindow.setPosition(curX, curY, false)
-      if (t >= 1) {
-        finishCenter()
-      }
-    }, 12)
-    return true
-  }
-
-  endIslandDrag(): void {
-    if (this.islandDragTimer) {
-      clearInterval(this.islandDragTimer)
-      this.islandDragTimer = null
-    }
-    this.islandDragOffset = null
-    if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-
-    const [rawWx, rawWy] = this.islandWindow.getPosition()
-    const wx = Math.round(rawWx) | 0
-    const wy = Math.round(rawWy) | 0
-    const [ww] = this.islandWindow.getSize()
-    const display = screen.getDisplayNearestPoint({ x: Math.round(wx + ww / 2) | 0, y: wy })
-    const topEdge = Math.round(islandBounds(display).y) | 0
-    const FLOAT_PAD = 22
-
-    if (!this.islandDocked && wy + FLOAT_PAD <= topEdge + 44) {
-      // Glide pill visually UP to flush y = topEdge (window y = topEdge - FLOAT_PAD), then atomically switch to docked mode!
-      const startY = wy
-      const glideTargetY = (topEdge - FLOAT_PAD) | 0
-      const startTime = Date.now()
-      const durationMs = 135
-      this.islandMagnetPreview = false
-
-      const finishDock = () => {
-        if (this.islandSnapTimer) {
-          clearInterval(this.islandSnapTimer)
-          this.islandSnapTimer = null
-        }
-        if (!this.islandWindow || this.islandWindow.isDestroyed()) return
-        this.islandDocked = true
-        this.lastIslandPos = { x: wx, y: topEdge }
-        this.islandWindow.setPosition(wx, topEdge, false)
-        this.emitIslandDockState({ docked: true, magnetPreview: false, justSnapped: true })
-      }
-
-      if (Math.abs(startY - glideTargetY) <= 2) {
-        finishDock()
-        return
-      }
-
-      if (this.islandSnapTimer) clearInterval(this.islandSnapTimer)
-      this.islandSnapTimer = setInterval(() => {
-        if (!this.islandWindow || this.islandWindow.isDestroyed()) {
-          if (this.islandSnapTimer) clearInterval(this.islandSnapTimer)
-          this.islandSnapTimer = null
-          return
-        }
-        const t = Math.min(1, (Date.now() - startTime) / durationMs)
-        const ease = 1 - Math.pow(1 - t, 3)
-        // `| 0` guarantees a V8 Smi Int32 and prevents `-0` from throwing Gin Int32 conversion error!
-        const curY = Math.round(startY + (glideTargetY - startY) * ease) | 0
-        this.islandWindow.setPosition(wx, curY, false)
-        if (t >= 1) {
-          finishDock()
-        }
-      }, 12)
-    } else if (this.islandMagnetPreview) {
-      this.islandMagnetPreview = false
-      this.emitIslandDockState({ docked: this.islandDocked, magnetPreview: false })
-    }
-  }
-
-  updateIslandLyrics(payload: IslandLyricsPayload): void {
-    this.lastIslandLyrics = payload
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.webContents.send('island:lyrics-sync', payload)
-    }
   }
 
   dispatchRemoteSeek(sec: number): void {
@@ -945,9 +597,6 @@ export class WindowManager {
     if (this.miniWindow && !this.miniWindow.isDestroyed()) {
       this.miniWindow.webContents.send('player:snapshot', snapshot)
     }
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.webContents.send('player:snapshot', snapshot)
-    }
     this.smtc?.updateSnapshot(snapshot)
     this.refreshTrayMenu()
   }
@@ -991,9 +640,6 @@ export class WindowManager {
   applySettings(settings: AppSettings): void {
     this.lastSettings = settings
     this.minimizeToTray = settings.minimizeToTray
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.webContents.send('island:settings-sync', settings)
-    }
     const themeMode = settings.themeMode ?? 'dark'
     if (nativeTheme.themeSource !== themeMode) {
       nativeTheme.themeSource = themeMode
@@ -1007,13 +653,6 @@ export class WindowManager {
     }
     if (settings.desktopLyrics && settings.desktopLyrics.locked !== this.lyricsLocked) {
       this.setDesktopLyricsLocked(settings.desktopLyrics.locked)
-    }
-    if (typeof settings.dynamicIslandEnabled === 'boolean') {
-      if (settings.dynamicIslandEnabled && !this.isDynamicIslandOpen()) {
-        this.setDynamicIslandOpen(true)
-      } else if (!settings.dynamicIslandEnabled && this.isDynamicIslandOpen()) {
-        this.setDynamicIslandOpen(false)
-      }
     }
     this.applyHotkeys(settings)
   }
@@ -1060,7 +699,7 @@ export class WindowManager {
     const trackLabel = this.lastSnapshot.track
       ? `${this.lastSnapshot.track.title} - ${this.lastSnapshot.track.artist}`
       : tm("Not playing")
-    const sig = [trackLabel, this.lastSnapshot.isPlaying, this.isDynamicIslandOpen(),
+    const sig = [trackLabel, this.lastSnapshot.isPlaying,
       this.isDesktopLyricsOpen(), this.lyricsLocked].join('|')
     if (sig === this.lastTraySig) return
     this.lastTraySig = sig
@@ -1074,10 +713,6 @@ export class WindowManager {
       { label: tm("Previous song"), click: () => this.dispatchRemoteCommand('prev') },
       { label: tm("next song"), click: () => this.dispatchRemoteCommand('next') },
       { type: 'separator' },
-      {
-        label: this.isDynamicIslandOpen() ? tm("Close top smart island") : tm("Open the top Smart Island"),
-        click: () => this.toggleDynamicIsland()
-      },
       {
         label: this.isDesktopLyricsOpen() ? tm("Close desktop lyrics") : tm("Open desktop lyrics"),
         click: () => this.toggleDesktopLyrics()
@@ -1102,10 +737,6 @@ export class WindowManager {
 
   dispose(): void {
     globalShortcut.unregisterAll()
-    if (this.islandWindow && !this.islandWindow.isDestroyed()) {
-      this.islandWindow.close()
-      this.islandWindow = null
-    }
     if (this.tray) {
       this.tray.destroy()
       this.tray = null

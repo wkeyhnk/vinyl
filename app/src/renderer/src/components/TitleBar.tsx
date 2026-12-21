@@ -4,7 +4,6 @@ import {
   Maximize2,
   Minimize2,
   Minus,
-  PanelTop,
   Settings,
   Square,
   Copy,
@@ -16,7 +15,6 @@ export const TitleBar: React.FC = () => {
   const scanProgress = useAppStore((s) => s.scanProgress)
   const isMaximized = useAppStore((s) => s.isMaximized)
   const isFullscreen = useAppStore((s) => s.isFullscreen)
-  const isDynamicIslandOpen = useAppStore((s) => s.isDynamicIslandOpen)
 
   const setShowSettings = useAppStore((s) => s.setShowSettings)
   const toggleFullscreen = useAppStore((s) => s.toggleFullscreen)
@@ -136,14 +134,6 @@ export const TitleBar: React.FC = () => {
             title={`${isFullscreen ? __t('Exit full screen') : __t('Full screen mode')} (${window.vinylAPI?.isMac ? '⌃⌘F' : 'F11'})`}
           >
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-
-          <button
-            className={`tb-icon-btn ${isDynamicIslandOpen ? 'active' : ''}`}
-            onClick={() => void window.vinylAPI?.toggleDynamicIsland()}
-            title={__t("Smart island floating bar at the top of the screen")}
-          >
-            <PanelTop size={15} />
           </button>
 
           <button

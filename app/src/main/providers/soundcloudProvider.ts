@@ -11,6 +11,7 @@ import type {
   StreamResolution,
   Track
 } from '../../shared/types'
+import { BrowserWindow, session } from 'electron'
 import { execFile } from 'child_process'
 import { streamProxy } from '../protocol/streamProxy'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
@@ -20,6 +21,7 @@ import type { OnlineMusicProvider, ProviderContext } from './types'
 const API = 'https://api-v2.soundcloud.com'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+const SC_LOGIN_PARTITION = 'persist:soundcloud-login'
 
 function artwork(raw: any, size = 't500x500'): string | undefined {
   const url = raw?.artwork_url || raw?.avatar_url || raw?.user?.avatar_url
@@ -66,6 +68,12 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   private readonly ctx: ProviderContext
   private clientIdCache = ''
   private clientIdFetchedAt = 0
+  private loginInFlight: Promise<AuthStatus> | null = null
+  private profileCache: {
+    token: string
+    profile: { userId: string; nickname: string; avatarUrl?: string }
+    at: number
+  } | null = null
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
@@ -89,23 +97,90 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return this.clientIdCache
   }
 
-  private async api(path: string, params: Record<string, string | number> = {}, retried = false): Promise<any> {
+  private tokenData(): { accessToken?: string; refreshToken?: string } {
+    const raw = this.ctx.vault.get('soundcloud')?.token
+    if (!raw) return {}
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as { accessToken?: string; refreshToken?: string }
+        return parsed
+      } catch {
+        return { accessToken: raw }
+      }
+    }
+    return { accessToken: raw }
+  }
+
+  private async api(
+    path: string,
+    params: Record<string, string | number> = {},
+    opts: { auth?: boolean; retry?: boolean } = {}
+  ): Promise<any> {
     const cid = await this.getClientId()
     if (!cid) return null
-    const qs = new URLSearchParams({ client_id: cid, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })
-    const res = await fetch(`${API}${path}?${qs.toString()}`, { headers: { 'User-Agent': UA } }).catch(() => null)
+    const token = opts.auth !== false ? this.tokenData().accessToken : undefined
+    const qs = new URLSearchParams({
+      client_id: cid,
+      ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]))
+    })
+    const headers: Record<string, string> = { 'User-Agent': UA }
+    if (token) headers.Authorization = `OAuth ${token}`
+    const res = await fetch(`${API}${path}?${qs.toString()}`, { headers }).catch(() => null)
     if (!res) return null
-    if ((res.status === 401 || res.status === 403) && !retried) {
+    if ((res.status === 401 || res.status === 403) && !opts.retry) {
+      if (token) {
+        // Token expired or rejected — retry as anonymous so public catalog keeps working.
+        return this.api(path, params, { auth: false, retry: false })
+      }
       this.clientIdCache = ''
       await this.getClientId(true)
-      return this.api(path, params, true)
+      return this.api(path, params, { ...opts, retry: true })
     }
     if (!res.ok) return null
     return res.json().catch(() => null)
   }
 
+  private async fetchMe(token: string): Promise<{ userId: string; nickname: string; avatarUrl?: string } | null> {
+    if (this.profileCache && this.profileCache.token === token && Date.now() - this.profileCache.at < 60_000) {
+      return this.profileCache.profile
+    }
+    const cid = await this.getClientId()
+    if (!cid) return null
+    const res = await fetch(`${API}/me?client_id=${encodeURIComponent(cid)}`, {
+      headers: { 'User-Agent': UA, Authorization: `OAuth ${token}` }
+    }).catch(() => null)
+    if (!res || !res.ok) return null
+    const json = (await res.json().catch(() => null)) as any
+    if (!json?.id) return null
+    const profile = {
+      userId: String(json.id),
+      nickname: String(json.username || json.full_name || 'SoundCloud'),
+      avatarUrl: artwork({ avatar_url: json.avatar_url })
+    }
+    this.profileCache = { token, profile, at: Date.now() }
+    return profile
+  }
+
+  private async authenticatedProfile(): Promise<{ userId: string; nickname: string; avatarUrl?: string } | null> {
+    const cred = this.ctx.vault.get('soundcloud')
+    const token = this.tokenData().accessToken
+    if (!cred || !token) return null
+    return this.fetchMe(token)
+  }
+
   async getAuthStatus(): Promise<AuthStatus> {
     const cid = await this.getClientId()
+    const cred = this.ctx.vault.get('soundcloud')
+    const profile = cred ? await this.authenticatedProfile() : null
+    if (profile) {
+      return {
+        source: 'soundcloud',
+        loggedIn: true,
+        profile,
+        loginMethod: 'web-fallback',
+        updatedAt: cred?.updatedAt ?? Date.now()
+      }
+    }
     return {
       source: 'soundcloud',
       loggedIn: Boolean(cid),
@@ -116,13 +191,119 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   }
 
   async openWebLoginFallback(): Promise<AuthStatus> {
-    return this.getAuthStatus()
+    if (this.loginInFlight) return this.loginInFlight
+    this.loginInFlight = this.runWebLogin().finally(() => {
+      this.loginInFlight = null
+    })
+    return this.loginInFlight
+  }
+
+  private async runWebLogin(): Promise<AuthStatus> {
+    const ses = session.fromPartition(SC_LOGIN_PARTITION)
+    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {})
+    const parent = this.ctx.getMainWindow()
+    const win = new BrowserWindow({
+      width: 520,
+      height: 760,
+      parent: parent ?? undefined,
+      modal: Boolean(parent),
+      show: false,
+      autoHideMenuBar: true,
+      title: 'SoundCloud — Vinyl',
+      backgroundColor: '#111317',
+      webPreferences: {
+        session: ses,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    })
+    win.once('ready-to-show', () => win.show())
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) void win.loadURL(url)
+      return { action: 'deny' }
+    })
+    await win.loadURL('https://m.soundcloud.com/signin').catch(() => {})
+
+    return new Promise<AuthStatus>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setInterval> | null = null
+      let timeout: ReturnType<typeof setTimeout> | null = null
+
+      const finish = async (token?: string, refresh?: string): Promise<void> => {
+        if (settled) return
+        settled = true
+        if (timer) clearInterval(timer)
+        if (timeout) clearTimeout(timeout)
+        try {
+          if (!win.isDestroyed()) win.close()
+        } catch {
+          // ignore
+        }
+        if (!token) {
+          resolve(await this.getAuthStatus())
+          return
+        }
+        const profile = await this.fetchMe(token)
+        if (!profile) {
+          resolve(await this.getAuthStatus())
+          return
+        }
+        this.ctx.vault.set({
+          source: 'soundcloud',
+          cookie: '',
+          token: JSON.stringify({ accessToken: token, refreshToken: refresh || '' }),
+          profile,
+          loginMethod: 'web-fallback',
+          updatedAt: Date.now()
+        })
+        this.profileCache = { token, profile, at: Date.now() }
+        this.ctx.emitLibraryChanged('soundcloud')
+        resolve(await this.getAuthStatus())
+      }
+
+      const check = async (): Promise<void> => {
+        if (settled) return
+        const cookies = await ses.cookies.get({}).catch(() => [])
+        const token = cookies.find((c) => c.name === 'oauth_token' && (c.domain || '').includes('soundcloud.com'))?.value
+        if (!token) return
+        const refresh = cookies.find((c) => c.name === 'oauth_refresh_token' && (c.domain || '').includes('soundcloud.com'))?.value
+        await finish(token, refresh)
+      }
+
+      timer = setInterval(() => {
+        void check()
+      }, 800)
+      timeout = setTimeout(() => {
+        void finish()
+      }, 5 * 60 * 1000)
+      win.on('closed', () => {
+        void finish()
+      })
+      void check()
+    })
   }
 
   async logout(): Promise<void> {
     this.clientIdCache = ''
     this.clientIdFetchedAt = 0
+    this.profileCache = null
+    this.ctx.vault.delete('soundcloud')
+    await session
+      .fromPartition(SC_LOGIN_PARTITION)
+      .clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
+      .catch(() => {})
     this.ctx.emitLibraryChanged('soundcloud')
+  }
+
+  private async ownLibraryTracks(uid: string): Promise<Track[]> {
+    const likes = await this.api(`/users/${encodeURIComponent(uid)}/likes/tracks`, { limit: 50 }, { auth: true })
+    let list: any[] = Array.isArray(likes?.collection) ? likes.collection : []
+    if (list.length === 0) {
+      const own = await this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 50 }, { auth: true })
+      list = Array.isArray(own?.collection) ? own.collection : []
+    }
+    return list.filter((t) => t?.id).map(mapTrack)
   }
 
   async getChartTracks(limit = 30): Promise<Track[]> {
@@ -141,11 +322,22 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
+    const profile = await this.authenticatedProfile()
+    if (profile) {
+      const own = await this.ownLibraryTracks(profile.userId)
+      if (own.length > 0) return shelfFromTracks('soundcloud', own)
+    }
     const tracks = await this.getChartTracks(30)
     return shelfFromTracks('soundcloud', tracks)
   }
 
   async getPlaylists(): Promise<Playlist[]> {
+    const profile = await this.authenticatedProfile()
+    if (profile) {
+      const res = await this.api(`/users/${encodeURIComponent(profile.userId)}/playlists`, { limit: 50 }, { auth: true })
+      const list: any[] = Array.isArray(res?.collection) ? res.collection : []
+      return list.filter((p) => p?.id).map(mapPlaylist)
+    }
     const res = await this.api('/search/playlists', { q: 'hip hop', limit: 12 })
     const list: any[] = Array.isArray(res?.collection) ? res.collection : []
     return list.filter((p) => p?.id).map(mapPlaylist)
@@ -175,9 +367,18 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   }
 
   async getPlaylistTracks(playlistId: string): Promise<Track[]> {
-    const data = await this.api(`/playlists/${encodeURIComponent(playlistId)}`)
+    const data = await this.api(`/playlists/${encodeURIComponent(playlistId)}`, {}, { auth: true })
     const list: any[] = Array.isArray(data?.tracks) ? data.tracks : []
-    return list.filter((t) => t?.id).map(mapTrack)
+    const full = list.filter((t) => t && typeof t === 'object' && t.title)
+    if (full.length > 0) return full.filter((t) => t?.id).map(mapTrack)
+    const ids = list
+      .map((t) => (typeof t === 'object' ? t?.id : t))
+      .filter(Boolean)
+      .slice(0, 50)
+    if (ids.length === 0) return []
+    const tracksRes = await this.api('/tracks', { ids: ids.join(',') }, { auth: true })
+    const arr: any[] = Array.isArray(tracksRes) ? tracksRes : Array.isArray(tracksRes?.collection) ? tracksRes.collection : []
+    return arr.filter((t) => t?.id).map(mapTrack)
   }
 
   async search(keyword: string): Promise<SearchResult> {
@@ -306,6 +507,11 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   }
 
   async getExploreFeed(): Promise<ExploreFeed> {
+    const profile = await this.authenticatedProfile()
+    if (profile) {
+      const own = await this.ownLibraryTracks(profile.userId)
+      if (own.length > 0) return buildExploreFeed('soundcloud', own, await this.getPlaylists())
+    }
     const tracks = await this.getChartTracks(30)
     return buildExploreFeed('soundcloud', tracks, await this.getPlaylists())
   }

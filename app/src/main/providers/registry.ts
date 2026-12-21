@@ -6,6 +6,7 @@ import { SpotifyProvider } from './spotifyProvider'
 import type { MusicProvider, OnlineMusicProvider, ProviderContext } from './types'
 import { YandexMusicProvider } from './yandexProvider'
 import { YouTubeProvider } from './youtubeProvider'
+import { VkMusicProvider } from './vkProvider'
 
 export class ProviderRegistry {
   readonly local: LocalProvider
@@ -13,6 +14,7 @@ export class ProviderRegistry {
   readonly youtube: YouTubeProvider
   readonly spotify: SpotifyProvider
   readonly soundcloud: SoundCloudProvider
+  readonly vk: VkMusicProvider
   readonly custom: CustomSourceProvider
 
   constructor(ctx: ProviderContext) {
@@ -21,6 +23,7 @@ export class ProviderRegistry {
     this.youtube = new YouTubeProvider(ctx)
     this.spotify = new SpotifyProvider(ctx)
     this.soundcloud = new SoundCloudProvider(ctx)
+    this.vk = new VkMusicProvider(ctx)
     this.custom = new CustomSourceProvider(ctx)
   }
 
@@ -36,6 +39,8 @@ export class ProviderRegistry {
         return this.spotify
       case 'soundcloud':
         return this.soundcloud
+      case 'vk':
+        return this.vk
       case 'custom':
         return this.custom
     }
@@ -51,6 +56,8 @@ export class ProviderRegistry {
         return this.spotify
       case 'soundcloud':
         return this.soundcloud
+      case 'vk':
+        return this.vk
       case 'custom':
         return this.custom
     }

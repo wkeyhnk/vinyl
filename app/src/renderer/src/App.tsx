@@ -49,12 +49,10 @@ export const App: React.FC = () => {
   const showSettings = useAppStore((s) => s.showSettings)
   const showQueueDrawer = useAppStore((s) => s.showQueueDrawer)
   const playlistPickerTrack = useAppStore((s) => s.playlistPickerTrack)
-  const isDynamicIslandOpen = useAppStore((s) => s.isDynamicIslandOpen)
   const lyrics = useAppStore((s) => s.lyrics)
   const currentClip = useAppStore((s) => s.currentClip)
   const clipBackgroundEnabled = useAppStore((s) => s.settings.clipBackgroundEnabled !== false)
   const showLyricTranslation = useAppStore((s) => s.settings.showLyricTranslation)
-  const lyricOffsetSec = useAppStore((s) => s.lyricOffsetSec)
   const buttonMaterial = useAppStore((s) => s.settings.buttonMaterial ?? 'matte')
   const buttonMaterialLevel = useAppStore((s) => s.settings.buttonMaterialLevel)
   const themeMode = useAppStore((s) => s.settings.themeMode ?? 'dark')
@@ -283,16 +281,6 @@ export const App: React.FC = () => {
       if (action === 'import') await state.setActiveSource('local')
     })
   }, [])
-
-  // Keep Dynamic Island live lyrics & translation synchronized whenever active
-  useEffect(() => {
-    if (!isDynamicIslandOpen) return
-    window.vinylAPI?.syncIslandLyrics({
-      lines: lyrics,
-      showTranslation: showLyricTranslation,
-      lyricOffsetSec
-    })
-  }, [isDynamicIslandOpen, lyrics, showLyricTranslation, lyricOffsetSec])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

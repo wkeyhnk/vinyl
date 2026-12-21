@@ -7,9 +7,10 @@ import { CoverArt } from './CoverArt'
 
 const SOURCE_LABELS: Record<MusicSource, string> = {
   yandex: __t("Yandex Music"),
-  youtube: 'YouTube',
+  youtube: 'YouTube Music',
   spotify: 'Spotify',
   soundcloud: 'SoundCloud',
+  vk: 'VK Music',
   custom: __t("Custom source"),
   local: __t("Local library")
 }

@@ -40,9 +40,10 @@ function getTrackArtists(track: Track): Array<{ name: string; mid?: string }> {
 const SOURCE_LABELS: Record<MusicSource, string> = {
   local: __t("Local music"),
   yandex: __t("Yandex Music"),
-  youtube: 'YouTube',
+  youtube: 'YouTube Music',
   spotify: 'Spotify',
   soundcloud: 'SoundCloud',
+  vk: 'VK Music',
   custom: __t("Custom source")
 }
 

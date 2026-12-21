@@ -51,9 +51,10 @@ const SHELF_TAB_INDEX: Record<ShelfTab, number> = {
 
 const SOURCE_TITLES: Record<OnlineSource, string> = {
   yandex: __t("Yandex Music"),
-  youtube: 'YouTube',
+  youtube: 'YouTube Music',
   spotify: 'Spotify',
   soundcloud: 'SoundCloud',
+  vk: 'VK Music',
   custom: __t("Custom source")
 }
 

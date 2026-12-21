@@ -1,12 +1,7 @@
-import { app, Menu, nativeImage, type Display, type NativeImage } from 'electron'
+import { app, Menu, nativeImage, type NativeImage } from 'electron'
 import type { WindowManager } from './windowManager'
 import type { LibraryMenuAction } from '../shared/types'
 import { tm } from './i18n'
-
-// The Dock and the menu bar (including the camera housing) occupy part of bounds.
-export function islandBounds(display: Display) {
-  return process.platform === 'darwin' ? display.workArea : display.bounds
-}
 
 // Monochrome disc with a transparent spindle and groove. macOS tints template images.
 export function menuBarDisc(): NativeImage {
@@ -67,7 +62,6 @@ export function installMacMenu(windows: WindowManager): void {
         { type: 'separator' },
         { id: 'mini', label: tm('Switch mini record'), accelerator: 'Cmd+Shift+M', click: () => windows.toggleMiniWidget() },
         { id: 'desktop-lyrics', label: tm('Switch desktop lyrics'), accelerator: 'Cmd+Shift+L', click: () => windows.toggleDesktopLyrics() },
-        { id: 'island', label: tm('Switch Smart Island'), accelerator: 'Cmd+Shift+I', click: () => windows.toggleDynamicIsland() },
         { type: 'separator' },
         { role: 'togglefullscreen', label: tm('Toggle full screen'), accelerator: 'Ctrl+Cmd+F' }
       ]

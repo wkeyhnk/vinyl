@@ -760,35 +760,9 @@ export const SettingsDrawer: React.FC = () => {
           })()}
         </section>
 
-        {/* 4.59 Dynamic Island Floating Bar, Size (50%-120%) & Lyric Font Weight — Unified Card */}
+        {/* 4.595 Lyrics font weight */}
         <section>
           {(() => {
-            const islandEnabled = Boolean(settings.dynamicIslandEnabled)
-            const islandScale = Math.max(
-              50,
-              Math.min(120, Math.round(settings.dynamicIslandScale ?? 100))
-            )
-            const scalePresets = [50, 70, 85, 100, 120]
-            // Piecewise-linear mapping [50,70,85,100,120] <-> [0,250,500,750,1000] so every preset chip aligns dead-center
-            const scaleToSliderPos = (pct: number): number => {
-              for (let i = 0; i < scalePresets.length - 1; i++) {
-                const a = scalePresets[i]
-                const b = scalePresets[i + 1]
-                if (pct <= b) {
-                  return Math.round((i + (pct - a) / (b - a)) * 250)
-                }
-              }
-              return 1000
-            }
-            const sliderPosToScale = (pos: number): number => {
-              const clamped = Math.max(0, Math.min(1000, pos))
-              const seg = Math.min(scalePresets.length - 2, Math.floor(clamped / 250))
-              const t = (clamped - seg * 250) / 250
-              return Math.round(
-                scalePresets[seg] + t * (scalePresets[seg + 1] - scalePresets[seg])
-              )
-            }
-
             const weight = Math.max(
               300,
               Math.min(700, Math.round((settings.lyricFontWeight ?? 600) / 100) * 100)
@@ -806,141 +780,12 @@ export const SettingsDrawer: React.FC = () => {
             return (
               <>
                 <div className="settings-section-head">
-                  <h4 className="settings-section-title">{__t("Dynamic Island and lyrics over windows")}</h4>
+                  <h4 className="settings-section-title">{__t("Lyrics font weight")}</h4>
                   <span className="settings-pill-badge">
-                    {islandEnabled ? `${islandScale}%` : __t("Closed")} · {activeWeightLabel}
+                    {activeWeightLabel} · {weight}
                   </span>
                 </div>
                 <div className="btn-mat-panel">
-                  <label
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      fontSize: 13
-                    }}
-                  >
-                    <span>{__t("\"Smart Island\" floating bar at the top of the screen (available when minimized)")}</span>
-                    <input
-                      type="checkbox"
-                      checked={islandEnabled}
-                      onChange={(e) =>
-                        void updateSettings({ dynamicIslandEnabled: e.target.checked })
-                      }
-                    />
-                  </label>
-                  <div
-                    className="btn-mat-slider-wrap"
-                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
-                  >
-                    <div className="btn-mat-slider-ends">
-                      <span>{__t("Small · 50%")}</span>
-                      <span>{__t("Large · 120%")}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1000}
-                      step={1}
-                      disabled={!islandEnabled}
-                      value={scaleToSliderPos(islandScale)}
-                      onChange={(e) => {
-                        const val = sliderPosToScale(Number(e.target.value))
-                        previewSettings({ dynamicIslandScale: val })
-                        window.vinylAPI?.previewIslandScale(val)
-                      }}
-                      onPointerUp={(e) => {
-                        const val = sliderPosToScale(Number((e.target as HTMLInputElement).value))
-                        void updateSettings({ dynamicIslandScale: val })
-                      }}
-                      onKeyUp={(e) => {
-                        const val = sliderPosToScale(Number((e.target as HTMLInputElement).value))
-                        void updateSettings({ dynamicIslandScale: val })
-                      }}
-                      className="btn-mat-range is-aligned-5"
-                      aria-label={__t("Dynamic Island scale (50%-120%)")}
-                    />
-                  </div>
-                  <div
-                    className="btn-mat-tier-grid"
-                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
-                  >
-                    {scalePresets.map((pct) => {
-                      const active = islandEnabled && islandScale === pct
-                      return (
-                        <button
-                          key={pct}
-                          type="button"
-                          disabled={!islandEnabled}
-                          onClick={() => {
-                            window.vinylAPI?.previewIslandScale(pct)
-                            void updateSettings({ dynamicIslandScale: pct })
-                          }}
-                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
-                        >
-                          {pct}%
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  <div
-                    className="settings-inline-action-row"
-                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
-                  >
-                    <span className="settings-inline-action-label">{__t("Appearance skin")}</span>
-                    <div className="settings-skin-pills">
-                      {(
-                        [
-                          { id: 'classic', label: __t("Classic Dynamic Island") },
-                          { id: 'vinyl-peek', label: __t("Semicircle vinyl") },
-                          { id: 'ribbon', label: __t("Glass ribbon") }
-                        ] as const
-                      ).map((skin) => {
-                        const active = (settings.dynamicIslandSkin ?? 'classic') === skin.id
-                        return (
-                          <button
-                            key={skin.id}
-                            type="button"
-                            disabled={!islandEnabled}
-                            className={`settings-skin-pill ${active ? 'active' : ''}`}
-                            onClick={() => void updateSettings({ dynamicIslandSkin: skin.id })}
-                          >
-                            {skin.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div
-                    className="settings-inline-action-row"
-                    style={{ opacity: islandEnabled ? 1 : 0.45, transition: 'opacity 0.18s ease' }}
-                  >
-                    <span className="settings-inline-action-label">{__t("Return to position")}</span>
-                    <button
-                      type="button"
-                      disabled={!islandEnabled}
-                      className="settings-inline-action-btn"
-                      onClick={() => {
-                        void window.vinylAPI?.centerDynamicIsland().then((ok) => {
-                          if (ok) showToast(__t("Dynamic Island centered at the top of the screen"))
-                        })
-                      }}
-                    >
-                      <AlignHorizontalJustifyCenter size={13} />
-                      <span>{__t("One click to center")}</span>
-                    </button>
-                  </div>
-
-                  <div className="settings-panel-divider" />
-
-                  <div className="settings-sub-head">
-                    <span>{__t("Lyrics font weight")}</span>
-                    <span className="settings-sub-value">
-                      {activeWeightLabel} · {weight}
-                    </span>
-                  </div>
                   <div className="btn-mat-slider-wrap">
                     <div className="btn-mat-slider-ends">
                       <span>{__t("Fine body · 300")}</span>

@@ -6,6 +6,8 @@ import type {
   AudioQuality,
   AuthStatus,
   CreatePlaylistResult,
+  DeviceLoginPollResult,
+  DeviceLoginSession,
   ExploreFeed,
   LyricResult,
   MusicSource,
@@ -70,6 +72,8 @@ export interface OnlineMusicProvider extends MusicProvider {
   startQrLogin?(variant?: string): Promise<QrLoginSession>
   pollQrLogin?(sessionId: string): Promise<QrPollResult>
   openWebLoginFallback?(): Promise<AuthStatus>
+  startDeviceLogin?(): Promise<DeviceLoginSession>
+  pollDeviceLogin?(loginId: string): Promise<DeviceLoginPollResult>
   setToken?(token: string): Promise<AuthStatus>
   logout(): Promise<void>
 }
