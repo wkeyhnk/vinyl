@@ -1,7 +1,7 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { GripVertical, X } from 'lucide-react'
+import { GripVertical, Repeat, Repeat1, Shuffle, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import type { Track } from '../../../shared/types'
 import { formatDuration } from '../utils/formatTime'
@@ -63,6 +63,9 @@ export const QueueDrawer: React.FC = () => {
   const removeQueueTrackAt = useAppStore((s) => s.removeQueueTrackAt)
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const closeTrackMenu = useAppStore((s) => s.closeTrackMenu)
+  const shuffle = useAppStore((s) => s.shuffle)
+  const repeatMode = useAppStore((s) => s.repeatMode)
+  const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
 
   const [mounted, setMounted] = useState(show)
   const [visible, setVisible] = useState(false)
@@ -485,15 +488,49 @@ export const QueueDrawer: React.FC = () => {
         <div className="queue-drawer-header">
           <div>
             <h3 className="queue-drawer-title">{__t("Play queue")}</h3>
-            <span className="queue-drawer-sub">{__tTpl("Total: {0} tracks", [queue.length])}</span>
+            <span className="queue-drawer-sub">
+              {__tTpl("Total: {0} tracks", [queue.length])}
+              {shuffle
+                ? ` · ${__t("Shuffle")}`
+                : repeatMode === 'one'
+                  ? ` · ${__t("Single loop")}`
+                  : ''}
+            </span>
           </div>
-          <button
-            className="glass-circle-btn queue-close-btn"
-            onClick={() => setShowQueueDrawer(false)}
-            title={__t("Close play queue")}
-          >
-            <X size={15} />
-          </button>
+          <div className="queue-drawer-header-actions">
+            <button
+              type="button"
+              className={`queue-mode-btn ${shuffle || repeatMode !== 'off' ? 'active' : ''} ${
+                repeatMode === 'one' && !shuffle ? 'is-one' : ''
+              }`}
+              onClick={() => cyclePlaybackMode()}
+              title={
+                shuffle
+                  ? __t("Shuffle (click to cycle through the list)")
+                  : repeatMode === 'one'
+                    ? __t("Single loop (click to switch to random play)")
+                    : repeatMode === 'all'
+                      ? __t("List loop (click to switch single loop)")
+                      : __t("Play sequentially (click to switch list loop)")
+              }
+              aria-label={__t("Playback mode")}
+            >
+              {shuffle ? (
+                <Shuffle size={15} />
+              ) : repeatMode === 'one' ? (
+                <Repeat1 size={15} />
+              ) : (
+                <Repeat size={15} />
+              )}
+            </button>
+            <button
+              className="glass-circle-btn queue-close-btn"
+              onClick={() => setShowQueueDrawer(false)}
+              title={__t("Close play queue")}
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         {queue.length === 0 ? (

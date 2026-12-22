@@ -1180,4 +1180,7 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Connect an online account or add a local folder to build the merged library.": "Подключите онлайн-аккаунт или добавьте локальную папку, чтобы собрать общую библиотеку.",
  "Open all sources": "Открыть все источники",
  "Source not connected": "Источник не подключён",
+ "Single loop": "Повтор трека",
+ "List loop": "Повтор очереди",
+ "Playback mode": "Режим воспроизведения",
 }

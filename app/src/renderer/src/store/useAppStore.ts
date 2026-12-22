@@ -495,7 +495,9 @@ function buildPersistablePlayback(state: AppState): LastPlaybackSession | null {
     volume: state.volume,
     volumeUserSet,
     shuffle: state.shuffle,
-    repeatMode: state.repeatMode,
+    // Single-track repeat is intentionally session-only: a forgotten repeat-one
+    // must never trap a fresh app launch on the first track of the queue.
+    repeatMode: state.repeatMode === 'one' ? 'all' : state.repeatMode,
     playbackOriginTab: state.playbackOriginTab,
     crossAlbumHop: state.crossAlbumHop
   }
@@ -1071,7 +1073,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         duration: restoredTrack.duration || 0,
         volume: restoredVol,
         shuffle: Boolean(savedSession.shuffle),
-        repeatMode: savedSession.repeatMode ?? 'all',
+        repeatMode: savedSession.repeatMode === 'one' ? 'all' : (savedSession.repeatMode ?? 'all'),
         playbackOriginTab: savedSession.playbackOriginTab ?? 'albums',
         crossAlbumHop: Boolean(savedSession.crossAlbumHop),
         crossAlbumVisitedIds: savedSession.crossAlbumHop ? [restoredTrack.albumId] : [],
@@ -2373,6 +2375,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const cachedLyrics = rendererLyricsCache.get(lyricsCacheKey(track))
     const savedLyricOffset = loadTrackLyricOffset(track)
     const crossfadeSec = transitionOpts?.crossfadeSec ?? 0
+    const prevQueue = get().queue
+    const sameQueue =
+      prevQueue.length === tracks.length &&
+      prevQueue.every((t, i) => t.id === tracks[i].id && t.source === tracks[i].source)
+    const explicitNewContext = openPlayer || !sameQueue
     // Halt outgoing audio immediately unless we are keeping it alive for overlapping crossfade
     audioEngine?.stopForTrackSwitch(crossfadeSec > 0.15)
 
@@ -2384,6 +2391,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         queue: tracks,
         queueIndex: idx,
         currentTrack: track,
+        repeatMode:
+          explicitNewContext && s.repeatMode === 'one' ? ('all' as RepeatMode) : s.repeatMode,
         isPlaying: false,
         playbackStatus: 'resolving',
         playbackError: null,

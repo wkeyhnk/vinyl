@@ -5016,3 +5016,57 @@ body.queue-reordering * {
   left: 50%;
   top: 75%;
 }
+
+/* Queue playback-mode control */
+.queue-drawer-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition:
+    color 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.queue-mode-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.queue-mode-btn.active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.queue-mode-btn.is-one {
+  color: #1c150c;
+  background: linear-gradient(135deg, #f6e0b4, #d7b273);
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25), 0 0 18px -6px rgba(246, 224, 180, 0.6);
+}
+
+[data-theme='light'] .queue-mode-btn {
+  color: rgba(16, 24, 40, 0.65);
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme='light'] .queue-mode-btn:hover,
+[data-theme='light'] .queue-mode-btn.active {
+  color: #101828;
+  background: rgba(15, 23, 42, 0.1);
+}

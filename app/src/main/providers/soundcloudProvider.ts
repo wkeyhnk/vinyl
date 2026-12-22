@@ -22,6 +22,33 @@ const API = 'https://api-v2.soundcloud.com'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 const SC_LOGIN_PARTITION = 'persist:soundcloud-login'
+const SC_SIGNIN_URL = 'https://m.soundcloud.com/signin'
+const SC_MOBILE_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36'
+
+function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 12000): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer))
+}
+
+function scStatusPage(kind: 'loading' | 'error'): string {
+  const isError = kind === 'error'
+  const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+html,body{margin:0;height:100%;background:#0f1115;color:#f4f6fb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:32px;box-sizing:border-box;text-align:center}
+.spinner{width:38px;height:38px;border-radius:50%;border:3px solid rgba(255,255,255,.14);border-top-color:#ff7a2f;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+h1{font-size:18px;font-weight:650;margin:0}
+p{font-size:13px;line-height:1.5;color:rgba(255,255,255,.62);margin:0;max-width:320px}
+a{display:inline-flex;align-items:center;padding:10px 22px;border-radius:999px;text-decoration:none;font-weight:650;font-size:13px;color:#251607;background:linear-gradient(135deg,#ffe7ba,#d9b16d);border:1px solid rgba(255,255,255,.55);box-shadow:0 8px 22px rgba(0,0,0,.35)}
+</style></head><body><div class="wrap">${
+    isError
+      ? `<h1>Не удалось загрузить вход SoundCloud</h1><p>Проверьте соединение или прокси и попробуйте ещё раз. Можно закрыть это окно и повторить вход позже.</p><a href="${SC_SIGNIN_URL}">Повторить</a>`
+      : `<div class="spinner"></div><h1>Загрузка входа SoundCloud…</h1><p>Открываем официальную страницу входа. Это может занять несколько секунд.</p>`
+  }</div></body></html>`
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
+}
 
 function artwork(raw: any, size = 't500x500'): string | undefined {
   const url = raw?.artwork_url || raw?.avatar_url || raw?.user?.avatar_url
@@ -83,7 +110,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     if (!force && this.clientIdCache && Date.now() - this.clientIdFetchedAt < 6 * 3600 * 1000) {
       return this.clientIdCache
     }
-    const res = await fetch('https://m.soundcloud.com/', { headers: { 'User-Agent': UA } }).catch(() => null)
+    const res = await fetchWithTimeout('https://m.soundcloud.com/', { headers: { 'User-Agent': UA } }).catch(() => null)
     if (!res || !res.ok) return this.clientIdCache
     const html = await res.text().catch(() => '')
     const m =
@@ -125,7 +152,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     })
     const headers: Record<string, string> = { 'User-Agent': UA }
     if (token) headers.Authorization = `OAuth ${token}`
-    const res = await fetch(`${API}${path}?${qs.toString()}`, { headers }).catch(() => null)
+    const res = await fetchWithTimeout(`${API}${path}?${qs.toString()}`, { headers }).catch(() => null)
     if (!res) return null
     if ((res.status === 401 || res.status === 403) && !opts.retry) {
       if (token) {
@@ -146,7 +173,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     }
     const cid = await this.getClientId()
     if (!cid) return null
-    const res = await fetch(`${API}/me?client_id=${encodeURIComponent(cid)}`, {
+    const res = await fetchWithTimeout(`${API}/me?client_id=${encodeURIComponent(cid)}`, {
       headers: { 'User-Agent': UA, Authorization: `OAuth ${token}` }
     }).catch(() => null)
     if (!res || !res.ok) return null
@@ -200,86 +227,204 @@ export class SoundCloudProvider implements OnlineMusicProvider {
 
   private async runWebLogin(): Promise<AuthStatus> {
     const ses = session.fromPartition(SC_LOGIN_PARTITION)
-    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {})
+    await ses
+      .clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
+      .catch(() => {})
     const parent = this.ctx.getMainWindow()
     const win = new BrowserWindow({
-      width: 520,
-      height: 760,
+      width: 540,
+      height: 780,
+      minWidth: 380,
+      minHeight: 560,
       parent: parent ?? undefined,
       modal: Boolean(parent),
-      show: false,
+      show: true,
       autoHideMenuBar: true,
       title: 'SoundCloud — Vinyl',
-      backgroundColor: '#111317',
+      backgroundColor: '#0f1115',
       webPreferences: {
         session: ses,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: true
+        sandbox: true,
+        backgroundThrottling: false
       }
     })
-    win.once('ready-to-show', () => win.show())
+    try {
+      win.webContents.setUserAgent(SC_MOBILE_UA)
+    } catch {
+      // ignore
+    }
+    // Keep OAuth / Google / Apple sign-in popups inside the same window and session.
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) void win.loadURL(url)
+      if (/^https?:\/\//i.test(url)) void win.loadURL(url).catch(() => {})
       return { action: 'deny' }
     })
-    await win.loadURL('https://m.soundcloud.com/signin').catch(() => {})
 
     return new Promise<AuthStatus>((resolve) => {
       let settled = false
-      let timer: ReturnType<typeof setInterval> | null = null
-      let timeout: ReturnType<typeof setTimeout> | null = null
+      let pageLoaded = false
+      let showingError = false
+      let pollTimer: ReturnType<typeof setInterval> | null = null
+      let loadTimer: ReturnType<typeof setTimeout> | null = null
+      let healthTimer: ReturnType<typeof setTimeout> | null = null
+      let loginTimer: ReturnType<typeof setTimeout> | null = null
+
+      const clearLoadTimer = () => {
+        if (loadTimer) {
+          clearTimeout(loadTimer)
+          loadTimer = null
+        }
+        if (healthTimer) {
+          clearTimeout(healthTimer)
+          healthTimer = null
+        }
+      }
+      const cleanup = () => {
+        if (pollTimer) clearInterval(pollTimer)
+        pollTimer = null
+        clearLoadTimer()
+        if (loginTimer) clearTimeout(loginTimer)
+        loginTimer = null
+      }
+      const showErrorPage = () => {
+        if (settled || showingError) return
+        showingError = true
+        clearLoadTimer()
+        try {
+          if (!win.isDestroyed()) void win.webContents.loadURL(scStatusPage('error')).catch(() => {})
+        } catch {
+          // ignore
+        }
+      }
+      const armLoadTimer = () => {
+        clearLoadTimer()
+        loadTimer = setTimeout(() => {
+          if (!settled && !pageLoaded) showErrorPage()
+        }, 20000)
+      }
 
       const finish = async (token?: string, refresh?: string): Promise<void> => {
         if (settled) return
         settled = true
-        if (timer) clearInterval(timer)
-        if (timeout) clearTimeout(timeout)
+        cleanup()
+        if (!token) {
+          try {
+            if (!win.isDestroyed()) win.close()
+          } catch {
+            // ignore
+          }
+          resolve(await this.getAuthStatus())
+          return
+        }
+        let profile = await this.fetchMe(token).catch(() => null)
+        if (!profile) {
+          // Client id may be stale; refresh it once and retry /me.
+          this.clientIdCache = ''
+          this.clientIdFetchedAt = 0
+          await this.getClientId(true).catch(() => '')
+          profile = await this.fetchMe(token).catch(() => null)
+        }
+        if (profile) {
+          this.ctx.vault.set({
+            source: 'soundcloud',
+            cookie: '',
+            token: JSON.stringify({ accessToken: token, refreshToken: refresh || '' }),
+            profile,
+            loginMethod: 'web-fallback',
+            updatedAt: Date.now()
+          })
+          this.profileCache = { token, profile, at: Date.now() }
+          this.ctx.emitLibraryChanged('soundcloud')
+        }
         try {
           if (!win.isDestroyed()) win.close()
         } catch {
           // ignore
         }
-        if (!token) {
-          resolve(await this.getAuthStatus())
-          return
-        }
-        const profile = await this.fetchMe(token)
-        if (!profile) {
-          resolve(await this.getAuthStatus())
-          return
-        }
-        this.ctx.vault.set({
-          source: 'soundcloud',
-          cookie: '',
-          token: JSON.stringify({ accessToken: token, refreshToken: refresh || '' }),
-          profile,
-          loginMethod: 'web-fallback',
-          updatedAt: Date.now()
-        })
-        this.profileCache = { token, profile, at: Date.now() }
-        this.ctx.emitLibraryChanged('soundcloud')
         resolve(await this.getAuthStatus())
       }
 
       const check = async (): Promise<void> => {
         if (settled) return
         const cookies = await ses.cookies.get({}).catch(() => [])
-        const token = cookies.find((c) => c.name === 'oauth_token' && (c.domain || '').includes('soundcloud.com'))?.value
+        const token = cookies.find(
+          (c) => c.name === 'oauth_token' && (c.domain || '').includes('soundcloud.com')
+        )?.value
         if (!token) return
-        const refresh = cookies.find((c) => c.name === 'oauth_refresh_token' && (c.domain || '').includes('soundcloud.com'))?.value
+        const refresh = cookies.find(
+          (c) => c.name === 'oauth_refresh_token' && (c.domain || '').includes('soundcloud.com')
+        )?.value
         await finish(token, refresh)
       }
 
-      timer = setInterval(() => {
-        void check()
-      }, 800)
-      timeout = setTimeout(() => {
-        void finish()
-      }, 5 * 60 * 1000)
+      win.webContents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+        if (!isMainFrame || isInPlace) return
+        if (/^https?:\/\//i.test(url)) {
+          pageLoaded = false
+          showingError = false
+          armLoadTimer()
+        }
+      })
+      const markPageReady = () => {
+        try {
+          const url = win.webContents.getURL()
+          if (!/^https?:\/\//i.test(url)) return
+          pageLoaded = true
+          showingError = false
+          clearLoadTimer()
+          // Some SoundCloud shells finish DOM parsing but stay visually blank when
+          // their client-side bootstrap stalls. Check once the dust settles.
+          healthTimer = setTimeout(() => {
+            if (settled || showingError || win.isDestroyed()) return
+            const probe = win.webContents
+              .executeJavaScript(
+                `(() => { const b = document.body; if (!b) return false; const text = (b.innerText || '').trim(); return text.length > 12 || !!document.querySelector('input,button,a,iframe,video,canvas'); })()`
+              )
+              .catch(() => false)
+            const timeout = new Promise<boolean>((res) => setTimeout(() => res(false), 3000))
+            void Promise.race([probe, timeout]).then((ok) => {
+              if (!ok && !settled) showErrorPage()
+            })
+          }, 5500)
+        } catch {
+          // ignore
+        }
+      }
+      // SoundCloud keeps long-polling/telemetry requests open, so the full load event can
+      // hang for a long time even when the sign-in form is already visible. DOM-ready is
+      // the real signal that we can dismiss the loading screen.
+      win.webContents.on('dom-ready', markPageReady)
+      win.webContents.on('did-finish-load', markPageReady)
+      win.webContents.on('did-fail-load', (_event, errorCode, _description, validatedURL, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return
+        if (validatedURL && !/^https?:/i.test(validatedURL)) return
+        showErrorPage()
+      })
+      win.webContents.on('render-process-gone', () => showErrorPage())
+      win.webContents.on('unresponsive', () => showErrorPage())
       win.on('closed', () => {
         void finish()
       })
+
+      pollTimer = setInterval(() => {
+        void check()
+      }, 800)
+      loginTimer = setTimeout(() => {
+        void finish()
+      }, 5 * 60 * 1000)
+
+      // Show a friendly loading page immediately, then start navigation without blocking
+      // the cookie polling loop on a slow page load.
+      void win
+        .loadURL(scStatusPage('loading'))
+        .then(() => {
+          if (!settled && !win.isDestroyed()) {
+            armLoadTimer()
+            return win.loadURL(SC_SIGNIN_URL).catch(() => {})
+          }
+        })
+        .catch(() => {})
       void check()
     })
   }
