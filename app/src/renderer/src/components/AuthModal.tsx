@@ -262,6 +262,32 @@ export const AuthModal: React.FC = () => {
     setBusy((cur) => (cur === 'yandex-device' ? null : cur))
   }
 
+  const openYandexAuthPage = async (url: string) => {
+    try {
+      const res = await window.vinylAPI.openAuthUrl(url)
+      if (!res.ok) {
+        setFeedback({ ok: false, text: res.message || __t("Could not open browser") })
+        return
+      }
+      if (res.browser) {
+        setFeedback({
+          ok: true,
+          text: __tTpl(
+            "Sign-in page opened in {0}. If you sign in through Google, use this browser rather than Chromium.",
+            [res.browser]
+          )
+        })
+      } else {
+        setFeedback(null)
+      }
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : __t("Could not open browser")
+      })
+    }
+  }
+
   const handleYandexDeviceStart = async () => {
     setBusy('yandex-device')
     setFeedback(null)
@@ -270,7 +296,7 @@ export const AuthModal: React.FC = () => {
       if (!session) throw new Error(__t("Could not start Yandex sign-in"))
       yandexPollRef.current = session.loginId
       setYandexDevice(session)
-      await window.vinylAPI.openExternal(session.verificationUrl)
+      await openYandexAuthPage(session.verificationUrl)
       const poll = async (): Promise<void> => {
         if (yandexPollRef.current !== session.loginId) return
         const res = await window.vinylAPI.pollDeviceLogin('yandex', session.loginId)
@@ -833,6 +859,11 @@ export const AuthModal: React.FC = () => {
                     <div className="source-hub-submeta">
                       {__t("Sign in with your Yandex account — confirm the code on the Yandex page.")}
                     </div>
+                    {feedback && (
+                      <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>
+                        {feedback.text}
+                      </div>
+                    )}
                     {yandexDevice ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
                         <div style={{ fontSize: 12, opacity: 0.72 }}>{__t("Confirmation code")}</div>
@@ -853,14 +884,28 @@ export const AuthModal: React.FC = () => {
                           <button
                             type="button"
                             className="source-hub-btn primary"
-                            onClick={() => void window.vinylAPI.openExternal(yandexDevice.verificationUrl)}
+                            onClick={() => void openYandexAuthPage(yandexDevice.verificationUrl)}
                           >
                             <ExternalLink size={14} />
                             <span>{__t("Open Yandex sign-in page")}</span>
                           </button>
+                          <button
+                            type="button"
+                            className="source-hub-btn"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(yandexDevice.verificationUrl)
+                              setFeedback({ ok: true, text: __t("Sign-in link copied") })
+                            }}
+                          >
+                            <Copy size={14} />
+                            <span>{__t("Copy link")}</span>
+                          </button>
                           <button type="button" className="source-hub-btn" onClick={cancelYandexDevice}>
                             <span>{__t("Cancel")}</span>
                           </button>
+                        </div>
+                        <div className="source-hub-submeta">
+                          {__t("If Google says the browser is unsafe, copy the link and open it in Firefox or Chrome.")}
                         </div>
                         <div className="source-hub-submeta">{__t("Waiting for confirmation…")}</div>
                       </div>
@@ -894,7 +939,6 @@ export const AuthModal: React.FC = () => {
                         rows={3}
                         style={{ resize: 'vertical', minHeight: 72 }}
                       />
-                      {feedback && <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>{feedback.text}</div>}
                       <div className="source-hub-actions">
                         <button type="submit" className="source-hub-btn primary" disabled={busy === 'yandex'}>
                           {busy === 'yandex' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <Check size={14} />}

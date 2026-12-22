@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain, shell } from 'electron'
+import { execFile, spawn } from 'child_process'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import type {
@@ -19,6 +20,7 @@ import type {
   PlayerSnapshot,
   Playlist,
   SearchResult,
+  StreamResolution,
   Track,
   TrackNoteColor
 } from '../shared/types'
@@ -30,6 +32,7 @@ import {
   filterHiddenPlaylists,
   playlistHiddenKey
 } from './domain/hiddenLibrary'
+import { dedupeTracks } from './domain/exploreTaste'
 import {
   buildUnifiedShelf,
   mergeAlbums,
@@ -419,23 +422,48 @@ export function registerIpcHandlers(deps: {
             r.status === 'fulfilled' && Boolean(r.value)
         )
         .map((r) => cleanFeed(r.value as ExploreFeed))
-      const tracks = mergeTracks(
-        feeds.map((f) => ({ source: f.source as MusicSource, tracks: [...f.guessYouLike, ...f.daily30] }))
-      )
+      const interleave = (lists: Track[][], limit: number): Track[] => {
+        const cleaned = lists.map((l) => l.filter(Boolean))
+        const maxLen = cleaned.reduce((m, l) => Math.max(m, l.length), 0)
+        const raw: Track[] = []
+        for (let i = 0; i < maxLen; i++) {
+          for (const list of cleaned) {
+            if (list[i]) raw.push(list[i])
+          }
+        }
+        return dedupeTracks(raw).slice(0, limit)
+      }
       const first = feeds[0]
+      const taste = feeds.find(
+        (f) =>
+          (f.tasteProfile?.topArtists?.length ?? 0) > 0 ||
+          (f.tasteProfile?.topGenres?.length ?? 0) > 0
+      )?.tasteProfile
       return {
         source: 'all',
         generatedAt: Date.now(),
         dateLabel: first?.dateLabel ?? new Date().toISOString().slice(0, 10),
-        guessYouLike: tracks.slice(0, 24),
-        daily30: tracks.slice(0, 30),
-        top30Days: [],
-        similarTracks: tracks.slice(0, 12),
+        guessYouLike: interleave(
+          feeds.map((f) => dedupeTracks([...f.guessYouLike, ...f.daily30])),
+          24
+        ),
+        daily30: interleave(
+          feeds.map((f) => dedupeTracks([...f.daily30, ...f.guessYouLike])),
+          30
+        ),
+        top30Days: interleave(
+          feeds.map((f) => f.top30Days ?? []),
+          30
+        ),
+        similarTracks: interleave(
+          feeds.map((f) => dedupeTracks([...(f.similarTracks ?? []), ...(f.guessYouLike ?? [])])),
+          18
+        ),
         similarPlaylists: filterHiddenPlaylists(
           mergePlaylists(feeds.map((f) => f.similarPlaylists ?? [])),
           hiddenKeys
         ),
-        tasteProfile: {
+        tasteProfile: taste ?? {
           topArtists: [],
           topGenres: [],
           similarArtists: [],
@@ -475,7 +503,31 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(
     'library:getGuessYouLikeBatch',
     async (_e, source: LibrarySource, excludeSongIds: string[] = []) => {
-      if (source === 'all') return []
+      if (source === 'all') {
+        const connected = await getConnectedSources()
+        const settled = await Promise.allSettled(
+          connected
+            .filter((src): src is MusicSource => src !== 'local')
+            .map(async (src) => {
+              const provider = registry.get(src)
+              if (!provider.getGuessYouLikeBatch) return [] as Track[]
+              return provider.getGuessYouLikeBatch(excludeSongIds)
+            })
+        )
+        const lists: Track[][] = []
+        for (const r of settled) {
+          if (r.status === 'fulfilled' && r.value.length > 0) lists.push(r.value)
+        }
+        if (lists.length === 0) return []
+        const maxLen = lists.reduce((m, l) => Math.max(m, l.length), 0)
+        const raw: Track[] = []
+        for (let i = 0; i < maxLen; i++) {
+          for (const list of lists) {
+            if (list[i]) raw.push(list[i])
+          }
+        }
+        return dedupeTracks(raw).slice(0, 24)
+      }
       if (getDisabledSources().has(source)) return []
       const provider = registry.get(source)
       if (provider.getGuessYouLikeBatch) {
@@ -852,17 +904,69 @@ export function registerIpcHandlers(deps: {
     return null
   }
 
+  const streamResolutionCache = new Map<
+    string,
+    { at: number; res: StreamResolution }
+  >()
+  const streamResolutionInFlight = new Map<string, Promise<StreamResolution>>()
+  const STREAM_RESOLUTION_TTL_MS = 4 * 60 * 1000
+
+  const resolveStreamCached = async (
+    track: Track,
+    quality: AudioQuality
+  ): Promise<StreamResolution> => {
+    const key = `${track.source}::${track.id}::${quality}`
+    const hit = streamResolutionCache.get(key)
+    if (hit && Date.now() - hit.at < STREAM_RESOLUTION_TTL_MS && hit.res.url) {
+      return hit.res
+    }
+    const pending = streamResolutionInFlight.get(key)
+    if (pending) return pending
+    const task = (async (): Promise<StreamResolution> => {
+      let res: StreamResolution
+      if (track.source !== 'local' && !track.source) {
+        res = { url: '', actualQuality: quality, requestedQuality: quality }
+      } else if (track.source === 'spotify' || track.source === 'soundcloud') {
+        const fullMatched = await resolveCrossSourceFullTrack(track, quality)
+        res = fullMatched ?? (await registry.get(track.source).resolveStreamUrl(track, quality))
+      } else {
+        res = await registry.get(track.source).resolveStreamUrl(track, quality)
+      }
+      if (res && res.url) {
+        streamResolutionCache.set(key, { at: Date.now(), res })
+        if (streamResolutionCache.size > 180) {
+          const oldest = streamResolutionCache.keys().next().value
+          if (oldest) streamResolutionCache.delete(oldest)
+        }
+      }
+      return res
+    })()
+    streamResolutionInFlight.set(key, task)
+    try {
+      return await task
+    } finally {
+      if (streamResolutionInFlight.get(key) === task) {
+        streamResolutionInFlight.delete(key)
+      }
+    }
+  }
+
   ipcMain.handle(
     'library:resolveStream',
+    async (_e, track: Track, quality: AudioQuality) => resolveStreamCached(track, quality)
+  )
+
+  // Warm stream resolution while the current track is still playing, so track changes
+  // do not wait for provider API round-trips.
+  ipcMain.handle(
+    'library:prefetchStream',
     async (_e, track: Track, quality: AudioQuality) => {
-      if (track.source !== 'local' && !track.source) {
-        return { url: '', actualQuality: quality, requestedQuality: quality }
+      if (!track?.source) return null
+      try {
+        return await resolveStreamCached(track, quality)
+      } catch {
+        return null
       }
-      if (track.source === 'spotify' || track.source === 'soundcloud') {
-        const fullMatched = await resolveCrossSourceFullTrack(track, quality)
-        if (fullMatched) return fullMatched
-      }
-      return registry.get(track.source).resolveStreamUrl(track, quality)
     }
   )
 
@@ -1074,6 +1178,69 @@ export function registerIpcHandlers(deps: {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
     await shell.openExternal(url)
     return true
+  })
+
+  const commandExists = (cmd: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      execFile('which', [cmd], (err) => resolve(!err))
+    })
+
+  const openInFirefox = (url: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      try {
+        const child = spawn('firefox', ['--new-tab', url], {
+          detached: true,
+          stdio: 'ignore'
+        })
+        const timer = setTimeout(() => {
+          child.unref()
+          resolve(true)
+        }, 700)
+        child.once('error', () => {
+          clearTimeout(timer)
+          resolve(false)
+        })
+        child.once('spawn', () => {
+          clearTimeout(timer)
+          child.unref()
+          resolve(true)
+        })
+      } catch {
+        resolve(false)
+      }
+    })
+
+  // Google blocks its sign-in page inside Chromium builds without Google branding,
+  // which is the default browser on many Linux desktops. Yandex device login lets the
+  // user pick Google on the Yandex ID page, so route Linux auth pages to Firefox when
+  // Chromium is the default and Firefox is installed.
+  ipcMain.handle('app:openAuthUrl', async (_e, url: string) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return { ok: false, browser: '', message: 'Invalid URL' }
+    }
+    if (process.platform === 'linux') {
+      const defaultDesktop = await new Promise<string>((resolve) => {
+        execFile('xdg-settings', ['get', 'default-web-browser'], (err, stdout) => {
+          resolve(err ? '' : String(stdout || '').trim().toLowerCase())
+        })
+      })
+      const isChromiumDefault = !defaultDesktop || /chromium/.test(defaultDesktop)
+      if (isChromiumDefault && (await commandExists('firefox'))) {
+        if (await openInFirefox(url)) {
+          return { ok: true, browser: 'Firefox', message: '' }
+        }
+      }
+    }
+    try {
+      await shell.openExternal(url)
+      return { ok: true, browser: '', message: '' }
+    } catch (err) {
+      return {
+        ok: false,
+        browser: '',
+        message: err instanceof Error ? err.message : 'Could not open browser'
+      }
+    }
   })
   ipcMain.handle('auth:setToken', async (_e, source: OnlineSource, token: string) => {
     const provider = registry.getOnline(source)

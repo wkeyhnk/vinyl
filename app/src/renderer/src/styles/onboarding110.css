@@ -5070,3 +5070,15 @@ body.queue-reordering * {
   color: #101828;
   background: rgba(15, 23, 42, 0.1);
 }
+
+/* Do not flash the loading pill during instant preloaded track handoffs */
+.player-playback-loading {
+  opacity: 0;
+  animation: vinyl-playback-loading-in 0.2s ease 0.26s forwards;
+}
+
+@keyframes vinyl-playback-loading-in {
+  to {
+    opacity: 1;
+  }
+}

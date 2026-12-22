@@ -1183,4 +1183,9 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Single loop": "Повтор трека",
  "List loop": "Повтор очереди",
  "Playback mode": "Режим воспроизведения",
+ "Could not open browser": "Не удалось открыть браузер",
+ "Sign-in page opened in {0}. If you sign in through Google, use this browser rather than Chromium.": "Страница входа открыта в {0}. Если вы входите через Google, используйте этот браузер вместо Chromium.",
+ "Sign-in link copied": "Ссылка для входа скопирована",
+ "Copy link": "Копировать ссылку",
+ "If Google says the browser is unsafe, copy the link and open it in Firefox or Chrome.": "Если Google пишет, что браузер небезопасен, скопируйте ссылку и откройте её в Firefox или Chrome.",
 }

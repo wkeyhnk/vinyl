@@ -89,7 +89,7 @@ interface SourceSpaceState {
   scrollLeft: number
 }
 
-const EXPLORE_CACHE_KEY_PREFIX = 'vinyl_explore_cache_v1:'
+const EXPLORE_CACHE_KEY_PREFIX = 'vinyl_explore_cache_v2:'
 
 function readCachedExploreFeed(source: LibrarySource): ExploreFeed | null {
   try {
@@ -429,6 +429,14 @@ let guessAutoAppendPlayCount = 0
 let guessRadioAdvanceCount = 0
 let lastSkipDirection: 1 | -1 = 1
 let lastLyricsSnapshotSync = 0
+let bufferingDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let nearEndPrefetchKey = ''
+let prefetchedNextPlan: {
+  queueIndex: number
+  queueLength: number
+  index: number
+  trackKey: string
+} | null = null
 
 const LAST_PLAYBACK_STORAGE_KEY = 'vinyl_last_playback_v1'
 const MAX_LYRICS_MEM_CACHE = 24
@@ -853,6 +861,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const st = get()
           syncMiniSnapshot(st, false)
           persistPlaybackSession(st, false)
+          maybePrefetchNearEnd(st)
         },
         onEnded: () => {
           const st = get()
@@ -917,6 +926,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           void st.playNext(false)
         },
         onPlayStateChange: (playing) => {
+          if (bufferingDebounceTimer) {
+            clearTimeout(bufferingDebounceTimer)
+            bufferingDebounceTimer = null
+          }
           if (playing) {
             set({ isPlaying: true, playbackStatus: 'playing', playbackError: null })
           } else {
@@ -934,10 +947,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           const st = get()
           if (!st.currentTrack || st.clipPlaybackActive) return
           if (buffering) {
-            set((s) => ({
-              isPlaying: false,
-              playbackStatus: s.playbackStatus === 'playing' ? 'stalled' : s.playbackStatus
-            }))
+            // Chromium fires `waiting` for tiny gaps between range chunks. Only surface
+            // a visible buffering state if playback really stays stalled.
+            if (bufferingDebounceTimer) return
+            bufferingDebounceTimer = setTimeout(() => {
+              bufferingDebounceTimer = null
+              const cur = get()
+              if (!cur.currentTrack || cur.clipPlaybackActive) return
+              if (cur.playbackStatus === 'playing') {
+                set({ isPlaying: false, playbackStatus: 'stalled' })
+              }
+            }, 550)
+          } else {
+            if (bufferingDebounceTimer) {
+              clearTimeout(bufferingDebounceTimer)
+              bufferingDebounceTimer = null
+            }
+            if (st.playbackStatus === 'stalled') {
+              set({ isPlaying: true, playbackStatus: 'playing', playbackError: null })
+            }
           }
         },
         onError: (msg) => {
@@ -1515,7 +1543,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (st.guessMoreLoading) return []
     const src: LibrarySource =
       (appendToQueue && st.guessRadioSource) ? st.guessRadioSource : st.activeSource
-    if (src === 'all') return []
     const curFeed = st.spaces[src]?.exploreFeed
     const existingTracks = curFeed?.guessYouLike ?? []
     const excludeIds = Array.from(
@@ -2354,6 +2381,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       autoSkipTimer = null
     }
     restoredAudioPending = false
+    nearEndPrefetchKey = ''
     const requestId = ++playSequence
     const stillCurrent = () =>
       requestId === playSequence && get().currentTrack?.id === track.id
@@ -2380,8 +2408,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       prevQueue.length === tracks.length &&
       prevQueue.every((t, i) => t.id === tracks[i].id && t.source === tracks[i].source)
     const explicitNewContext = openPlayer || !sameQueue
-    // Halt outgoing audio immediately unless we are keeping it alive for overlapping crossfade
-    audioEngine?.stopForTrackSwitch(crossfadeSec > 0.15)
+    // Keep the current deck audible while the incoming stream resolves; the audio
+    // engine fades it out only once the next track is actually ready to play.
+    audioEngine?.prepareTrackSwitch()
 
     set((s) => {
       const nextStack = openPlayer
@@ -2610,6 +2639,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         lower.includes('no supported source') || lower.includes('not found') || lower.includes('unavailable')
           ? __t("The audio stream of this track is temporarily unavailable or restricted by platform permissions")
           : __t("Could not load the audio stream. Check your connection and try again.")
+      audioEngine?.stopForTrackSwitch(false)
       set({
         isPlaying: false,
         playbackStatus: 'error',
@@ -2638,6 +2668,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (finalNotice) get().showToast(finalNotice)
     syncMiniSnapshot(get(), true)
     persistPlaybackSession(get(), true)
+    nearEndPrefetchKey = ''
+    prefetchedNextPlan = null
+    if (!clipMode) {
+      void prefetchUpcomingTrack()
+    }
   },
 
   togglePlayPause: async () => {
@@ -2793,9 +2828,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     let activeQueue = queue
     let nextIdx: number
     if (shuffle && activeQueue.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * activeQueue.length)
-      } while (nextIdx === queueIndex)
+      const planned = prefetchedNextPlan
+      if (
+        planned &&
+        planned.queueIndex === queueIndex &&
+        planned.queueLength === activeQueue.length &&
+        planned.index >= 0 &&
+        planned.index < activeQueue.length &&
+        planned.index !== queueIndex &&
+        trackKey(activeQueue[planned.index]) === planned.trackKey
+      ) {
+        nextIdx = planned.index
+      } else {
+        do {
+          nextIdx = Math.floor(Math.random() * activeQueue.length)
+        } while (nextIdx === queueIndex)
+      }
+      prefetchedNextPlan = null
     } else {
       nextIdx = queueIndex + 1
       if (nextIdx >= activeQueue.length) {
@@ -2866,6 +2915,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
     const prevIdx = (queueIndex - 1 + queue.length) % queue.length
+    prefetchedNextPlan = null
+    nearEndPrefetchKey = ''
     lastSkipDirection = -1
     await get().playTrackList(queue, prevIdx, false, guessRadioMode)
   },
@@ -3048,6 +3099,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         autoSkipTimer = null
       }
       clearClipFadeOutTimer()
+      if (bufferingDebounceTimer) {
+        clearTimeout(bufferingDebounceTimer)
+        bufferingDebounceTimer = null
+      }
+      prefetchedNextPlan = null
+      nearEndPrefetchKey = ''
       try {
         audioEngine?.stopForTrackSwitch(false)
       } catch {
@@ -4163,3 +4220,92 @@ useAppStore.subscribe((state, previous) => {
     useAppStore.getState().leaveClipPlayback()
   }
 })
+
+function trackKey(t: Pick<Track, 'source' | 'id'>): string {
+  return `${t.source}::${t.id}`
+}
+
+function getNextTrackCandidate(
+  st: AppState
+): { index: number; track: Track; shuffle: boolean } | null {
+  const { queue, queueIndex, shuffle, repeatMode, crossAlbumHop, guessRadioMode } = st
+  if (!queue.length || queueIndex < 0 || queueIndex >= queue.length) return null
+  if (crossAlbumHop || repeatMode === 'one') return null
+  if (shuffle && queue.length > 1) {
+    const planned = prefetchedNextPlan
+    if (
+      planned &&
+      planned.queueIndex === queueIndex &&
+      planned.queueLength === queue.length &&
+      planned.index >= 0 &&
+      planned.index < queue.length &&
+      planned.index !== queueIndex &&
+      trackKey(queue[planned.index]) === planned.trackKey
+    ) {
+      return { index: planned.index, track: queue[planned.index], shuffle: true }
+    }
+    let idx = Math.floor(Math.random() * queue.length)
+    if (idx === queueIndex) idx = (idx + 1) % queue.length
+    if (idx === queueIndex || !queue[idx]) return null
+    return { index: idx, track: queue[idx], shuffle: true }
+  }
+  let idx = queueIndex + 1
+  if (idx >= queue.length) {
+    if (guessRadioMode) return null
+    if (repeatMode === 'all') idx = 0
+    else return null
+  }
+  if (idx === queueIndex || !queue[idx]) return null
+  return { index: idx, track: queue[idx], shuffle: false }
+}
+
+async function prefetchUpcomingTrack(): Promise<void> {
+  if (!window.vinylAPI || !audioEngine) return
+  const st = useAppStore.getState()
+  if (!st.currentTrack || st.clipPlaybackActive) return
+  const currentKey = trackKey(st.currentTrack)
+  const candidate = getNextTrackCandidate(st)
+  if (!candidate) return
+  if (candidate.shuffle) {
+    prefetchedNextPlan = {
+      queueIndex: st.queueIndex,
+      queueLength: st.queue.length,
+      index: candidate.index,
+      trackKey: trackKey(candidate.track)
+    }
+  }
+  try {
+    const res = await window.vinylAPI.prefetchStream(candidate.track, st.settings.audioQuality)
+    if (!res?.url) return
+    const now = useAppStore.getState()
+    if (!now.currentTrack || trackKey(now.currentTrack) !== currentKey) return
+    if (now.clipPlaybackActive) return
+    const candidateNow = getNextTrackCandidate(now)
+    if (!candidateNow || trackKey(candidateNow.track) !== trackKey(candidate.track)) return
+    if (candidateNow.shuffle) {
+      prefetchedNextPlan = {
+        queueIndex: now.queueIndex,
+        queueLength: now.queue.length,
+        index: candidateNow.index,
+        trackKey: trackKey(candidateNow.track)
+      }
+    }
+    audioEngine?.preloadNext(candidate.track, res.url)
+  } catch {
+    // Prefetching is best-effort; normal playback still resolves on demand.
+  }
+}
+
+function maybePrefetchNearEnd(st: AppState): void {
+  if (!st.currentTrack || !st.isPlaying || st.clipPlaybackActive) return
+  if (st.playbackStatus !== 'playing') return
+  if (!(st.duration > 0)) return
+  const remaining = st.duration - st.currentTime
+  if (remaining <= 0 || remaining > 18) return
+  const candidate = getNextTrackCandidate(st)
+  if (!candidate) return
+  const key = `${trackKey(st.currentTrack)}::${st.queueIndex}::${candidate.index}::${trackKey(candidate.track)}`
+  if (nearEndPrefetchKey === key) return
+  nearEndPrefetchKey = key
+  void prefetchUpcomingTrack()
+}

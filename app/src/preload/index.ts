@@ -180,6 +180,8 @@ const vinylAPI = {
     skipMusicKit?: boolean
   ): Promise<StreamResolution> =>
     ipcRenderer.invoke('library:resolveStream', track, quality, Boolean(skipMusicKit)),
+  prefetchStream: (track: Track, quality: AudioQuality): Promise<StreamResolution | null> =>
+    ipcRenderer.invoke('library:prefetchStream', track, quality),
   getLyrics: (track: Track, fastCacheOnly?: boolean): Promise<LyricResult> =>
     ipcRenderer.invoke('library:getLyrics', track, Boolean(fastCacheOnly)),
   recordPlay: (source: MusicSource, trackId: string): Promise<number> =>
@@ -264,6 +266,10 @@ const vinylAPI = {
   pollDeviceLogin: (source: OnlineSource, loginId: string): Promise<DeviceLoginPollResult> =>
     ipcRenderer.invoke('auth:devicePoll', source, loginId),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('app:openExternal', url),
+  openAuthUrl: (
+    url: string
+  ): Promise<{ ok: boolean; browser: string; message: string }> =>
+    ipcRenderer.invoke('app:openAuthUrl', url),
   getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke('update:getState'),
   checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke('update:check'),
   downloadUpdate: (): Promise<boolean> => ipcRenderer.invoke('update:download'),

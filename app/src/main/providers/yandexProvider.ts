@@ -17,6 +17,13 @@ import { createHmac } from 'crypto'
 import { streamProxy } from '../protocol/streamProxy'
 import { parseLrc } from '../../shared/lrcParser'
 import { buildRankedAlbumShelf } from '../domain/albumAggregator'
+import {
+  analyzeTasteProfile,
+  dedupeTracks,
+  getTodayDateLabel,
+  seededShuffle,
+  trackDedupKey
+} from '../domain/exploreTaste'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
@@ -30,6 +37,12 @@ const YANDEX_LYRICS_SIGN_KEY = 'p93jhgh689SBReK6ghtw62'
 const YANDEX_CLIENT_HEADER = 'YandexMusicAndroid/24023621'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+
+function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 12000): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer))
+}
 
 function coverUrl(uri?: string, size = '400x400'): string | undefined {
   if (!uri) return undefined
@@ -112,11 +125,54 @@ function mapArtist(raw: any) {
   }
 }
 
+function extractRawTrackArray(payload: any): any[] {
+  if (!payload) return []
+  if (Array.isArray(payload)) return payload
+  const result = payload.result ?? payload
+  if (Array.isArray(result)) return result
+  for (const key of [
+    'similarTracks',
+    'tracks',
+    'similar',
+    'similars',
+    'items',
+    'sequence',
+    'results',
+    'entities'
+  ]) {
+    const value = result?.[key]
+    if (Array.isArray(value)) return value
+  }
+  return []
+}
+
+function mapRawTracks(list: any[]): Track[] {
+  const out: Track[] = []
+  for (const item of list) {
+    const raw = item?.track ?? item?.data?.track ?? item
+    if (!raw || (!raw.id && !raw.realId) || !raw.title) continue
+    out.push(mapTrack(raw))
+  }
+  return out
+}
+
 export class YandexMusicProvider implements OnlineMusicProvider {
   readonly source = 'yandex' as const
   private readonly ctx: ProviderContext
   private accountCache: { uid: string; name: string; avatar?: string } | null = null
   private pendingDeviceLogins = new Map<string, { deviceCode: string; expiresAt: number }>()
+  private likesCache: { at: number; tracks: Track[] } | null = null
+  private historyCache: { at: number; tracks: Track[] } | null = null
+  private tasteSnapshot: { at: number; liked: Track[]; history: Track[] } | null = null
+  private knownExploreTracks = new Map<string, Track>()
+  private exploreBatchCounter = 0
+
+  private invalidateExploreCaches(): void {
+    this.likesCache = null
+    this.historyCache = null
+    this.tasteSnapshot = null
+    this.knownExploreTracks.clear()
+  }
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
@@ -128,7 +184,8 @@ export class YandexMusicProvider implements OnlineMusicProvider {
 
   private headers(): Record<string, string> {
     const token = this.token()
-    return token ? { 'User-Agent': UA, Authorization: `OAuth ${token}` } : { 'User-Agent': UA }
+    const base: Record<string, string> = { 'User-Agent': UA, 'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER }
+    return token ? { ...base, Authorization: `OAuth ${token}` } : base
   }
 
   private async api(path: string, params?: Record<string, string | number>): Promise<any> {
@@ -250,6 +307,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     }
     const now = Date.now()
     this.accountCache = null
+    this.invalidateExploreCaches()
     const profile = { userId: 'yandex', nickname: 'Yandex Music' }
     this.ctx.vault.set({
       source: 'yandex',
@@ -289,7 +347,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       device_id: deviceId,
       device_name: 'Vinyl Music Player'
     })
-    const res = await fetch(YANDEX_DEVICE_CODE_URL, {
+    const res = await fetchWithTimeout(YANDEX_DEVICE_CODE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
       body: body.toString()
@@ -328,7 +386,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       client_id: YANDEX_OAUTH_CLIENT_ID,
       client_secret: YANDEX_OAUTH_CLIENT_SECRET
     })
-    const res = await fetch(YANDEX_DEVICE_TOKEN_URL, {
+    const res = await fetchWithTimeout(YANDEX_DEVICE_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
       body: body.toString()
@@ -378,6 +436,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
 
   async logout(): Promise<void> {
     this.accountCache = null
+    this.invalidateExploreCaches()
     this.ctx.vault.delete('yandex')
     this.ctx.emitLibraryChanged('yandex')
   }
@@ -539,7 +598,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
   async getPlaylists(): Promise<Playlist[]> {
     const account = this.token() ? await this.resolveAccount() : null
     if (!account) return []
-    const res = await this.api(`/users/${account.uid}/playlists/list`)
+    const res = await this.apiTimed(`/users/${account.uid}/playlists/list`, undefined, 10000)
     const list = Array.isArray(res?.result) ? res.result : []
     return list
       .map(mapPlaylist)
@@ -907,12 +966,30 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     }
   }
 
-  async getExploreFeed(refreshSeed = 0): Promise<ExploreFeed> {
-    if (!this.token()) return buildExploreFeed('yandex', [])
-    const account = await this.resolveAccount()
-    if (!account) return buildExploreFeed('yandex', [])
+  private async apiTimed(
+    path: string,
+    params?: Record<string, string | number>,
+    timeoutMs = 8000
+  ): Promise<any> {
+    const query = params
+      ? `?${new URLSearchParams(
+          Object.entries(params).map(([k, v]) => [k, String(v)] as [string, string])
+        ).toString()}`
+      : ''
+    return fetchJson(`${API}${path}${query}`, { headers: this.headers() }, timeoutMs)
+  }
+
+  private rememberExploreTracks(tracks: Track[]): void {
+    for (const t of tracks) {
+      if (!t?.id) continue
+      this.knownExploreTracks.set(t.id, t)
+      const yid = t.extra?.yandexId
+      if (yid) this.knownExploreTracks.set(String(yid), t)
+    }
+  }
+
+  private async fetchChartTracks(refreshSeed = 0): Promise<Track[]> {
     const res = await this.api('/landing3/chart', { refresh: String(refreshSeed) })
-    const chartTracks: Track[] = []
     const result = res?.result
     const chart = result?.chart
     const sections = Array.isArray(chart?.tracks)
@@ -920,10 +997,327 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       : Array.isArray(chart?.chart?.tracks)
         ? chart.chart.tracks
         : []
+    const tracks: Track[] = []
     for (const item of sections) {
       const t = item?.track ?? item
-      if (t?.id) chartTracks.push(mapTrack(t))
+      if (t?.id || t?.realId) tracks.push(mapTrack(t))
     }
-    return buildExploreFeed('yandex', chartTracks)
+    return dedupeTracks(tracks)
+  }
+
+  private async getLikedTracksForExplore(): Promise<Track[]> {
+    if (this.likesCache && Date.now() - this.likesCache.at < 60_000) {
+      return this.likesCache.tracks
+    }
+    const account = await this.resolveAccount()
+    if (!account) return []
+    let likes = await this.apiTimed(
+      `/users/${encodeURIComponent(account.uid)}/likes/tracks`,
+      { rich: 'true' },
+      9000
+    )
+    if (!likes) {
+      likes = await this.apiTimed(
+        `/users/${encodeURIComponent(account.uid)}/likes/tracks`,
+        { rich: 'true' },
+        7000
+      )
+    }
+    const raw = likes?.result?.tracks ?? likes?.result?.library?.tracks ?? []
+    const list = Array.isArray(raw) ? raw : []
+    const tracks: Track[] = []
+    for (const item of list) {
+      const t = item?.track ?? item
+      if (!t?.id && !t?.realId) continue
+      const mapped = mapTrack(t)
+      mapped.liked = true
+      tracks.push(mapped)
+    }
+    const out = dedupeTracks(tracks)
+    this.likesCache = { at: Date.now(), tracks: out }
+    this.rememberExploreTracks(out)
+    return out
+  }
+
+  private async getHistoryTracksForExplore(): Promise<Track[]> {
+    if (this.historyCache && Date.now() - this.historyCache.at < 60_000) {
+      return this.historyCache.tracks
+    }
+    const playCountMap = this.ctx.db.getPlayCountMap('yandex')
+    let rows = this.ctx.db.getRecentPlayCounts('yandex', 30)
+    if (rows.length === 0 && playCountMap.size > 0) {
+      rows = Array.from(playCountMap.entries())
+        .map(([trackId, count]) => ({ trackId, count, lastPlayedAt: 0 }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 40)
+    }
+    if (rows.length === 0) {
+      this.historyCache = { at: Date.now(), tracks: [] }
+      return []
+    }
+    const countById = new Map<string, number>()
+    for (const row of rows) countById.set(String(row.trackId), Number(row.count ?? 0))
+    const ids = rows.map((r) => String(r.trackId)).filter(Boolean).slice(0, 80)
+    const fetched: Track[] = []
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100)
+      const res = await this.apiTimed('/tracks', { 'track-ids': chunk.join(',') }, 8000)
+      const list = Array.isArray(res?.result) ? res.result : []
+      for (const raw of list) {
+        if (!raw?.id && !raw?.realId) continue
+        fetched.push(mapTrack(raw))
+      }
+    }
+    const byId = new Map<string, Track>()
+    for (const t of fetched) {
+      const count =
+        countById.get(t.id) ?? (t.extra?.yandexId ? countById.get(String(t.extra.yandexId)) : 0) ?? 0
+      byId.set(t.id, { ...t, playCount: Math.max(t.playCount ?? 0, count) })
+      if (t.extra?.yandexId) byId.set(String(t.extra.yandexId), byId.get(t.id)!)
+    }
+    const ordered: Track[] = []
+    const seen = new Set<string>()
+    for (const row of rows) {
+      const found = byId.get(String(row.trackId))
+      if (!found || seen.has(found.id)) continue
+      seen.add(found.id)
+      ordered.push(found)
+    }
+    for (const t of fetched) {
+      if (seen.has(t.id)) continue
+      seen.add(t.id)
+      ordered.push(t)
+    }
+    const out = dedupeTracks(ordered)
+    this.historyCache = { at: Date.now(), tracks: out }
+    this.rememberExploreTracks(out)
+    return out
+  }
+
+  private async getTasteSignals(): Promise<{ liked: Track[]; history: Track[] }> {
+    if (this.tasteSnapshot && Date.now() - this.tasteSnapshot.at < 60_000) {
+      return { liked: this.tasteSnapshot.liked, history: this.tasteSnapshot.history }
+    }
+    const [liked, history] = await Promise.all([
+      this.getLikedTracksForExplore().catch(() => [] as Track[]),
+      this.getHistoryTracksForExplore().catch(() => [] as Track[])
+    ])
+    this.tasteSnapshot = { at: Date.now(), liked, history }
+    this.rememberExploreTracks([...liked, ...history])
+    return { liked, history }
+  }
+
+  private buildExploreSeeds(
+    liked: Track[],
+    history: Track[],
+    salt: string,
+    count = 6
+  ): Track[] {
+    const combined = dedupeTracks([
+      ...history,
+      ...seededShuffle(liked, `ya-seed-likes-${getTodayDateLabel()}-${salt}`)
+    ])
+    if (combined.length === 0) return []
+    const ordered = seededShuffle(combined.slice(0, 80), `ya-seed-order-${salt}`)
+    const picked: Track[] = []
+    const seenArtists = new Set<string>()
+    for (const t of ordered) {
+      const artist = (t.artist || '').split(/[,/&]/)[0].trim().toLowerCase()
+      if (!artist || seenArtists.has(artist)) continue
+      seenArtists.add(artist)
+      picked.push(t)
+      if (picked.length >= count) break
+    }
+    if (picked.length < count) {
+      for (const t of ordered) {
+        if (picked.length >= count) break
+        if (!picked.some((p) => p.id === t.id)) picked.push(t)
+      }
+    }
+    return picked
+  }
+
+  private async fetchRotorTracks(): Promise<Track[]> {
+    const res = await this.apiTimed(
+      '/rotor/station/user:onyourwave/tracks',
+      { settings2: 'true' },
+      8000
+    )
+    return dedupeTracks(mapRawTracks(extractRawTrackArray(res?.result ?? res)))
+  }
+
+  private async fetchSimilarForSeeds(seeds: Track[]): Promise<Track[]> {
+    if (seeds.length === 0) return []
+    const settled = await Promise.allSettled(
+      seeds.map(async (seed) => {
+        const id = String(seed.extra?.yandexId || seed.id || '')
+        if (!id) return []
+        const res = await this.apiTimed(
+          `/tracks/${encodeURIComponent(id)}/similar`,
+          undefined,
+          7000
+        )
+        return mapRawTracks(extractRawTrackArray(res?.result ?? res))
+      })
+    )
+    const all: Track[] = []
+    for (const r of settled) {
+      if (r.status === 'fulfilled') all.push(...r.value)
+    }
+    return dedupeTracks(all)
+  }
+
+  async getExploreFeed(refreshSeed = 0): Promise<ExploreFeed> {
+    if (!this.token()) return buildExploreFeed('yandex', [])
+    const account = await this.resolveAccount()
+    if (!account) return buildExploreFeed('yandex', [])
+    const { liked, history } = await this.getTasteSignals()
+    const dateLabel = getTodayDateLabel()
+    const seedSalt = `${dateLabel}-${refreshSeed}`
+    const seeds = this.buildExploreSeeds(liked, history, seedSalt, 6)
+    const [rotor, similar, playlists] = await Promise.all([
+      this.fetchRotorTracks().catch(() => [] as Track[]),
+      this.fetchSimilarForSeeds(seeds).catch(() => [] as Track[]),
+      this.getPlaylists().catch(() => [] as Playlist[])
+    ])
+    this.rememberExploreTracks([...rotor, ...similar])
+    let recommended = dedupeTracks([...rotor, ...similar])
+    // Chart is only a last resort for a brand-new account with no taste signals at all.
+    if (recommended.length === 0 && liked.length === 0 && history.length === 0) {
+      recommended = await this.fetchChartTracks(refreshSeed).catch(() => [] as Track[])
+      this.rememberExploreTracks(recommended)
+    }
+
+    const likedIds = new Set<string>()
+    const likedKeys = new Set<string>()
+    for (const t of liked) {
+      likedIds.add(t.id)
+      if (t.extra?.yandexId) likedIds.add(String(t.extra.yandexId))
+      likedKeys.add(trackDedupKey(t))
+    }
+    const isLiked = (t: Track): boolean =>
+      likedIds.has(t.id) ||
+      Boolean(t.extra?.yandexId && likedIds.has(String(t.extra.yandexId))) ||
+      likedKeys.has(trackDedupKey(t))
+
+    const fresh = recommended.filter((t) => !isLiked(t))
+    const familiar = dedupeTracks([...history, ...liked])
+    const discoveryPool = fresh.length > 0 ? fresh : recommended
+    const guessPool = dedupeTracks([
+      ...seededShuffle(discoveryPool, `ya-guess-${seedSalt}`),
+      ...seededShuffle(recommended, `ya-guess2-${seedSalt}`),
+      ...seededShuffle(familiar, `ya-guess3-${seedSalt}`)
+    ])
+    const guessYouLike = seededShuffle(guessPool, `ya-guess-order-${seedSalt}`).slice(0, 12)
+    const daily30 = dedupeTracks([
+      ...seededShuffle(discoveryPool, `ya-daily-new-${seedSalt}`).slice(0, 18),
+      ...seededShuffle(familiar, `ya-daily-fam-${seedSalt}`).slice(0, 18),
+      ...seededShuffle(guessPool, `ya-daily-fill-${seedSalt}`)
+    ]).slice(0, 30)
+    const similarTracks = seededShuffle(
+      dedupeTracks([...discoveryPool, ...recommended, ...familiar]),
+      `ya-sim-${seedSalt}`
+    ).slice(0, 18)
+    const top30Days = history.slice(0, 30)
+    const tasteProfile = analyzeTasteProfile(
+      dedupeTracks([...liked, ...history]),
+      this.ctx.db.getPlayCountMap('yandex')
+    )
+    this.rememberExploreTracks([
+      ...guessYouLike,
+      ...daily30,
+      ...similarTracks,
+      ...top30Days,
+      ...liked,
+      ...history
+    ])
+    return {
+      source: 'yandex',
+      generatedAt: Date.now(),
+      dateLabel,
+      guessYouLike,
+      daily30,
+      top30Days,
+      similarTracks,
+      similarPlaylists: playlists.slice(0, 6),
+      tasteProfile
+    }
+  }
+
+  async getGuessYouLikeBatch(excludeSongIds: string[] = []): Promise<Track[]> {
+    if (!this.token()) return []
+    const account = await this.resolveAccount()
+    if (!account) return []
+    const { liked, history } = await this.getTasteSignals()
+    const excludedIds = new Set<string>()
+    for (const id of excludeSongIds ?? []) {
+      if (id) excludedIds.add(String(id))
+    }
+    const excludedKeys = new Set<string>()
+    for (const id of excludedIds) {
+      const known = this.knownExploreTracks.get(id)
+      if (known) excludedKeys.add(trackDedupKey(known))
+    }
+    const likedIds = new Set<string>()
+    const likedKeys = new Set<string>()
+    for (const t of liked) {
+      likedIds.add(t.id)
+      if (t.extra?.yandexId) likedIds.add(String(t.extra.yandexId))
+      likedKeys.add(trackDedupKey(t))
+    }
+    const isLiked = (t: Track): boolean =>
+      likedIds.has(t.id) ||
+      Boolean(t.extra?.yandexId && likedIds.has(String(t.extra.yandexId))) ||
+      likedKeys.has(trackDedupKey(t))
+    const isExcluded = (t: Track): boolean =>
+      excludedIds.has(t.id) ||
+      Boolean(t.extra?.yandexId && excludedIds.has(String(t.extra.yandexId))) ||
+      excludedKeys.has(trackDedupKey(t))
+
+    const batchIndex = this.exploreBatchCounter++
+    const allSeeds = this.buildExploreSeeds(liked, history, `batch-${batchIndex}`, 8)
+    const batchSeeds = allSeeds.slice(0, 4)
+    const [rotor, similar] = await Promise.all([
+      this.fetchRotorTracks().catch(() => [] as Track[]),
+      this.fetchSimilarForSeeds(batchSeeds).catch(() => [] as Track[])
+    ])
+    this.rememberExploreTracks([...rotor, ...similar])
+    let fresh = dedupeTracks([...similar, ...rotor]).filter((t) => !isLiked(t) && !isExcluded(t))
+
+    if (fresh.length < 8) {
+      const artistNames = Array.from(
+        new Set(
+          batchSeeds
+            .map((t) => (t.artist || '').split(/[,/&]/)[0].trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 2)
+      const searchResults = await Promise.all(
+        artistNames.map((artist) =>
+          this.search(artist)
+            .then((r) => r.tracks)
+            .catch(() => [] as Track[])
+        )
+      )
+      const searched = dedupeTracks(searchResults.flat())
+      this.rememberExploreTracks(searched)
+      fresh = dedupeTracks([
+        ...fresh,
+        ...searched.filter((t) => !isLiked(t) && !isExcluded(t))
+      ])
+    }
+    if (fresh.length < 6) {
+      const fallbackPool = seededShuffle(
+        dedupeTracks([...liked, ...history]),
+        `ya-batch-fallback-${Date.now()}-${batchIndex}`
+      ).filter((t) => !isExcluded(t))
+      fresh = dedupeTracks([...fresh, ...fallbackPool])
+    }
+    const result = seededShuffle(
+      fresh.slice(0, 48),
+      `ya-batch-order-${Date.now()}-${batchIndex}`
+    ).slice(0, 12)
+    this.rememberExploreTracks(result)
+    return result
   }
 }

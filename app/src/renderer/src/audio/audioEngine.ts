@@ -81,7 +81,14 @@ export class VinylAudioEngine {
   private crackleBuffer: AudioBuffer | null = null
   private masterVolume = 0.4
   private sleepFadeMultiplier = 1
-  private crossfadeCleanupTimer: ReturnType<typeof setTimeout> | null = null
+  private deckReleaseTimers: [ReturnType<typeof setTimeout> | null, ReturnType<typeof setTimeout> | null] = [
+    null,
+    null
+  ]
+  private preparedDeckIdx: 0 | 1 | null = null
+  private preparedUrl = ''
+  private preparedTrackKey = ''
+  private pendingPreload: { track: Track; url: string } | null = null
   private crossfadeTriggeredForCurrent = false
   private dsp: AudioDspSettings = { ...DEFAULT_AUDIO_DSP }
   private sfx: VinylSfxSettings = {
@@ -537,16 +544,61 @@ export class VinylAudioEngine {
         deck.audio.removeAttribute('src')
         deck.audio.load()
       }
+      if (deck.gain && this.ctx) {
+        const now = this.ctx.currentTime
+        deck.gain.gain.cancelScheduledValues(now)
+        deck.gain.gain.setValueAtTime(1, now)
+      }
     } catch {
       // ignore
     }
   }
 
-  private clearCrossfadeTimer(): void {
-    if (this.crossfadeCleanupTimer) {
-      clearTimeout(this.crossfadeCleanupTimer)
-      this.crossfadeCleanupTimer = null
+  private clearDeckReleaseTimer(idx: 0 | 1): void {
+    const timer = this.deckReleaseTimers[idx]
+    if (timer) {
+      clearTimeout(timer)
+      this.deckReleaseTimers[idx] = null
     }
+  }
+
+  private scheduleDeckRelease(idx: 0 | 1, delayMs: number): void {
+    this.clearDeckReleaseTimer(idx)
+    this.deckReleaseTimers[idx] = setTimeout(() => {
+      this.deckReleaseTimers[idx] = null
+      if (this.activeDeckIdx !== idx) {
+        if (this.preparedDeckIdx === idx) {
+          this.preparedDeckIdx = null
+          this.preparedUrl = ''
+          this.preparedTrackKey = ''
+        }
+        this.releaseDeckBuffer(this.decks[idx])
+        this.drainPendingPreload()
+      }
+    }, Math.max(0, delayMs))
+  }
+
+  private drainPendingPreload(): void {
+    const pending = this.pendingPreload
+    if (!pending) return
+    const standbyIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0
+    const standby = this.decks[standbyIdx]
+    if (this.switchingTrack || this.deckReleaseTimers[standbyIdx] || !standby.audio.paused) {
+      return
+    }
+    this.pendingPreload = null
+    this.preloadNext(pending.track, pending.url)
+  }
+
+  private clearCrossfadeTimer(): void {
+    this.clearDeckReleaseTimer(0)
+    this.clearDeckReleaseTimer(1)
+  }
+
+  /** Called as soon as a track change begins; keeps the current deck audible while the next track resolves. */
+  prepareTrackSwitch(): void {
+    this.switchingTrack = true
+    this.crossfadeTriggeredForCurrent = false
   }
 
   /** Immediately halts outgoing track playback & releases standby demuxer/PCM buffers */
@@ -554,6 +606,10 @@ export class VinylAudioEngine {
     this.switchingTrack = true
     this.currentTrack = null
     this.crossfadeTriggeredForCurrent = false
+    this.preparedDeckIdx = null
+    this.preparedUrl = ''
+    this.preparedTrackKey = ''
+    this.pendingPreload = null
     if (keepOutgoingForCrossfade) {
       return
     }
@@ -562,6 +618,94 @@ export class VinylAudioEngine {
     for (const d of this.decks) {
       this.releaseDeckBuffer(d)
     }
+  }
+
+  /**
+   * Loads the upcoming track into the idle deck while the current track keeps playing.
+   * The decoded audio is already buffered when the transition starts, so track changes
+   * do not wait for stream resolution or first-byte network latency.
+   */
+  preloadNext(track: Track, url: string): void {
+    if (!url || this.clipSuppressed || this.switchingTrack) return
+    const standbyIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0
+    const standby = this.decks[standbyIdx]
+    const trackKey = `${track.source}::${track.id}`
+    if (
+      this.preparedDeckIdx === standbyIdx &&
+      this.preparedUrl === url &&
+      this.preparedTrackKey === trackKey
+    ) {
+      return
+    }
+    // The outgoing deck may still be finishing its short fade/crossfade. Keep its
+    // tail intact and preload as soon as that deck is released.
+    if (this.deckReleaseTimers[standbyIdx] || !standby.audio.paused) {
+      if (
+        !this.pendingPreload ||
+        this.pendingPreload.url !== url ||
+        this.pendingPreload.track.id !== track.id
+      ) {
+        this.pendingPreload = { track, url }
+      }
+      return
+    }
+    this.pendingPreload = null
+    this.clearDeckReleaseTimer(standbyIdx)
+    if (this.preparedDeckIdx === standbyIdx) {
+      this.releaseDeckBuffer(standby)
+    }
+    try {
+      if (url.startsWith('vinyl-local://')) {
+        standby.audio.crossOrigin = 'anonymous'
+        this.ensureDeckRouted(standby)
+      } else if (!standby.source) {
+        standby.audio.removeAttribute('crossorigin')
+      }
+      this.prepareFadeInDeck(standby)
+      standby.audio.preload = 'auto'
+      standby.audio.src = url
+      standby.audio.load()
+      this.preparedDeckIdx = standbyIdx
+      this.preparedUrl = url
+      this.preparedTrackKey = trackKey
+    } catch {
+      if (this.preparedDeckIdx === standbyIdx) {
+        this.preparedDeckIdx = null
+        this.preparedUrl = ''
+        this.preparedTrackKey = ''
+      }
+      this.releaseDeckBuffer(standby)
+    }
+  }
+
+  private fadeOutAndReleaseDeck(idx: 0 | 1, durationSec: number): void {
+    const deck = this.decks[idx]
+    const fade = Math.max(0.04, durationSec)
+    if (deck.gain && this.ctx) {
+      const now = this.ctx.currentTime
+      const gain = deck.gain.gain
+      gain.cancelScheduledValues(now)
+      const current = Math.max(0.0001, Math.min(1, gain.value))
+      gain.setValueAtTime(current, now)
+      gain.linearRampToValueAtTime(0.0001, now + fade)
+      this.scheduleDeckRelease(idx, Math.round(fade * 1000) + 90)
+      return
+    }
+    try {
+      const audio = deck.audio
+      const startVol = Math.max(0.0001, audio.volume)
+      const startedAt = performance.now()
+      const step = () => {
+        if (this.activeDeckIdx === idx) return
+        const progress = Math.min(1, (performance.now() - startedAt) / (fade * 1000))
+        audio.volume = startVol * (1 - progress)
+        if (progress < 1) requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    } catch {
+      // ignore
+    }
+    this.scheduleDeckRelease(idx, Math.round(fade * 1000) + 90)
   }
 
   /** Hardware-accurate real-time playback clock directly from active HTMLAudioElement + WebAudio output latency */
@@ -599,15 +743,16 @@ export class VinylAudioEngine {
     options?: { crossfadeSec?: number; suppressNeedleSfx?: boolean; suppressPlayback?: boolean }
   ): Promise<void> {
     const requestedFade = Math.max(0, Math.min(8, options?.crossfadeSec ?? 0))
-    const outgoingDeck = this.activeDeck
-    const canCrossfade =
-      !options?.suppressPlayback &&
-      requestedFade > 0.15 &&
+    const suppress = Boolean(options?.suppressPlayback)
+    this.pendingPreload = null
+    const outgoingIdx = this.activeDeckIdx
+    const outgoingDeck = this.decks[outgoingIdx]
+    const outgoingWasPlaying =
       !outgoingDeck.audio.paused &&
       !outgoingDeck.audio.ended &&
       Boolean(outgoingDeck.audio.src)
 
-    if (options?.suppressPlayback) {
+    if (suppress) {
       this.clipSuppressed = true
       this.clearCrossfadeTimer()
       this.stopCrackle()
@@ -624,81 +769,93 @@ export class VinylAudioEngine {
     this.currentTrack = track
     this.playRecordedForCurrent = false
     this.crossfadeTriggeredForCurrent = false
-    this.clearCrossfadeTimer()
+    this.updateMediaSessionMetadata(track)
 
-    if (canCrossfade) {
-      // Swap to standby deck for true overlapping A/B crossfade
-      this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0
+    const preparedMatches =
+      this.preparedDeckIdx !== null &&
+      this.preparedDeckIdx !== outgoingIdx &&
+      this.preparedUrl === url &&
+      !this.decks[this.preparedDeckIdx].audio.error
+
+    let incomingIdx: 0 | 1
+    if (preparedMatches) {
+      incomingIdx = this.preparedDeckIdx as 0 | 1
     } else {
-      // Ensure standby deck is completely silent & demuxer memory released
-      this.releaseDeckBuffer(this.standbyDeck)
+      incomingIdx = outgoingIdx === 0 ? 1 : 0
+      this.releaseDeckBuffer(this.decks[incomingIdx])
     }
+    if (this.preparedDeckIdx === incomingIdx) {
+      this.preparedDeckIdx = null
+      this.preparedUrl = ''
+      this.preparedTrackKey = ''
+    }
+    this.clearDeckReleaseTimer(incomingIdx)
 
-    const incomingDeck = this.activeDeck
+    const incomingDeck = this.decks[incomingIdx]
     if (url.startsWith('vinyl-local://')) {
       incomingDeck.audio.crossOrigin = 'anonymous'
       this.ensureDeckRouted(incomingDeck)
-      if (canCrossfade) this.ensureDeckRouted(outgoingDeck)
     } else if (!incomingDeck.source) {
       incomingDeck.audio.removeAttribute('crossorigin')
     }
 
-    incomingDeck.audio.src = url
-    incomingDeck.audio.load()
-    this.switchingTrack = false
-    this.updateMediaSessionMetadata(track)
+    if (!preparedMatches) {
+      this.prepareFadeInDeck(incomingDeck)
+      incomingDeck.audio.src = url
+      incomingDeck.audio.load()
+    } else {
+      this.prepareFadeInDeck(incomingDeck)
+    }
 
-    if (options?.suppressPlayback) {
+    this.activeDeckIdx = incomingIdx
+    this.switchingTrack = false
+
+    if (suppress) {
       return
     }
-    this.clipSuppressed = false
 
-    if (this.sfx.needleDropEnabled && !canCrossfade && !options?.suppressNeedleSfx) {
+    this.clipSuppressed = false
+    if (this.sfx.needleDropEnabled && !outgoingWasPlaying && !options?.suppressNeedleSfx) {
       this.playNeedleDropSfx()
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       await this.ctx.resume()
     }
 
-    if (canCrossfade && this.ctx && incomingDeck.gain && outgoingDeck.gain) {
-      const now = this.ctx.currentTime
-      incomingDeck.gain.gain.cancelScheduledValues(now)
-      incomingDeck.gain.gain.setValueAtTime(0.001, now)
-      incomingDeck.gain.gain.linearRampToValueAtTime(1, now + requestedFade)
-
-      outgoingDeck.gain.gain.cancelScheduledValues(now)
-      outgoingDeck.gain.gain.setValueAtTime(Math.max(0.001, outgoingDeck.gain.gain.value), now)
-      outgoingDeck.gain.gain.linearRampToValueAtTime(0.0001, now + requestedFade)
-
-      await incomingDeck.audio.play()
-
-      this.crossfadeCleanupTimer = setTimeout(() => {
-        this.releaseDeckBuffer(outgoingDeck)
-        try {
-          if (outgoingDeck.gain && this.ctx) {
-            outgoingDeck.gain.gain.setValueAtTime(1, this.ctx.currentTime)
-          }
-        } catch {
-          // ignore
-        }
-        this.crossfadeCleanupTimer = null
-      }, Math.round(requestedFade * 1000) + 120)
-    } else {
-      if (incomingDeck.gain && this.ctx) {
-        incomingDeck.gain.gain.cancelScheduledValues(this.ctx.currentTime)
-        incomingDeck.gain.gain.setValueAtTime(1, this.ctx.currentTime)
+    if (incomingDeck.audio.error) {
+      if (outgoingIdx !== incomingIdx && outgoingWasPlaying) {
+        this.activeDeckIdx = outgoingIdx
+        this.prepareFadeInDeck(this.decks[outgoingIdx])
+        this.finishFadeInDeck(this.decks[outgoingIdx], 0.08)
       }
-      if (canCrossfade) {
-        try {
-          outgoingDeck.audio.pause()
-        } catch {
-          // ignore
-        }
-      }
-      // Soft-start every new track so the first audible sample never blasts at full gain.
-      this.prepareFadeInDeck(incomingDeck)
+      throw new Error('Audio stream failed to load')
+    }
+
+    this.prepareFadeInDeck(incomingDeck)
+    try {
+      // Keep the outgoing track playing until the incoming stream actually starts.
+      // With a preloaded deck this resolves immediately; on a slow network it avoids
+      // silence and spinner flashes between tracks.
       await incomingDeck.audio.play()
-      this.finishFadeInDeck(incomingDeck, 0.32)
+    } catch (err) {
+      if (outgoingIdx !== incomingIdx && outgoingWasPlaying) {
+        this.activeDeckIdx = outgoingIdx
+        this.prepareFadeInDeck(outgoingDeck)
+        this.finishFadeInDeck(outgoingDeck, 0.08)
+      }
+      throw err
+    }
+
+    const fadeInSec = requestedFade > 0.15 ? requestedFade : 0.22
+    this.finishFadeInDeck(incomingDeck, fadeInSec)
+
+    if (outgoingIdx !== incomingIdx && outgoingDeck.audio.src) {
+      if (outgoingWasPlaying) {
+        const overlapSec = requestedFade > 0.15 ? requestedFade : 0.16
+        this.fadeOutAndReleaseDeck(outgoingIdx, overlapSec)
+      } else {
+        this.scheduleDeckRelease(outgoingIdx, 30)
+      }
     }
   }
 
