@@ -288,23 +288,16 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const [customPresetName, setCustomPresetName] = useState('')
   const [savingPreset, setSavingPreset] = useState(false)
   const [fromShelf] = useState(() => playerTransitionOrigin?.mode === 'shelf')
-  const [displayedCover, setDisplayedCover] = useState<{
-    key: string
-    url?: string
-    alt: string
-  }>(() => ({
-    key: currentTrack?.id ?? 'empty',
-    url: currentTrack?.coverUrl,
-    alt: currentTrack?.albumTitle ?? 'Vinyl'
-  }))
-  const [incomingCover, setIncomingCover] = useState<{
-    key: string
-    url?: string
-    alt: string
-    ready: boolean
-  } | null>(null)
-  const coverSwapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const coverFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  type CoverLayer = { key: string; url?: string; alt: string; ready: boolean }
+  const [coverLayers, setCoverLayers] = useState<CoverLayer[]>(() => [
+    {
+      key: `cover-init-${currentTrack?.id ?? 'empty'}`,
+      url: currentTrack?.coverUrl,
+      alt: currentTrack?.albumTitle ?? 'Vinyl',
+      ready: true
+    }
+  ])
+  const coverLayerFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const zenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cinemaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 })
@@ -389,52 +382,72 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
     }
   }, [clockIdleSec, clockScreensaverOpen, anyPopoverOpen])
 
-  // Preload-gated zero-jump cover crossfade
+  // Preload-gated cover stack: the incoming cover is decoded above the current one,
+  // then the old bottom layer is removed after the fade. The active layer is never
+  // remounted with a new key, so changing albums never exposes a blank/black frame.
+  const activeCoverUrl = coverLayers[coverLayers.length - 1]?.url ?? currentTrack?.coverUrl
+
   useEffect(() => {
-    const nextKey = currentTrack?.id ?? 'empty'
     const nextUrl = currentTrack?.coverUrl
-    if (nextUrl === displayedCover.url) {
-      if (coverSwapTimerRef.current) clearTimeout(coverSwapTimerRef.current)
-      if (coverFallbackTimerRef.current) clearTimeout(coverFallbackTimerRef.current)
-      setIncomingCover(null)
-      return
-    }
-    if (coverSwapTimerRef.current) clearTimeout(coverSwapTimerRef.current)
-    if (coverFallbackTimerRef.current) clearTimeout(coverFallbackTimerRef.current)
-
-    setIncomingCover({
-      key: `${nextKey}-${nextUrl ?? 'none'}`,
-      url: nextUrl,
-      alt: currentTrack?.albumTitle ?? 'Vinyl',
-      ready: false
+    setCoverLayers((prev) => {
+      const top = prev[prev.length - 1]
+      if ((top?.url ?? '') === (nextUrl ?? '')) return prev
+      const nextLayer: CoverLayer = {
+        key: `cover-${Date.now()}-${currentTrack?.id ?? 'empty'}-${nextUrl ?? 'none'}`,
+        url: nextUrl,
+        alt: currentTrack?.albumTitle ?? 'Vinyl',
+        ready: false
+      }
+      const next = [...prev, nextLayer]
+      if (next.length > 4) {
+        const readyIdx = next.findIndex((l) => l.ready)
+        if (readyIdx >= 0 && readyIdx < next.length - 2) next.splice(readyIdx, 1)
+        else next.splice(0, 1)
+      }
+      return next
     })
+  }, [currentTrack?.id, currentTrack?.coverUrl, currentTrack?.albumTitle])
 
-    coverFallbackTimerRef.current = setTimeout(() => {
-      setIncomingCover((prev) => (prev && prev.url === nextUrl ? { ...prev, ready: true } : prev))
-    }, 950)
+  const markCoverLayerReady = (key: string) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setCoverLayers((prev) =>
+          prev.map((l) => (l.key === key && !l.ready ? { ...l, ready: true } : l))
+        )
+      })
+    })
+  }
 
-    return () => {
-      if (coverFallbackTimerRef.current) clearTimeout(coverFallbackTimerRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTrack?.id, currentTrack?.coverUrl])
+  const topCoverLayer = coverLayers[coverLayers.length - 1]
 
   useEffect(() => {
-    if (!incomingCover?.ready) return
-    if (coverSwapTimerRef.current) clearTimeout(coverSwapTimerRef.current)
-    const promoted = {
-      key: incomingCover.key,
-      url: incomingCover.url,
-      alt: incomingCover.alt
-    }
-    coverSwapTimerRef.current = setTimeout(() => {
-      setDisplayedCover(promoted)
-      setIncomingCover((cur) => (cur && cur.key === promoted.key ? null : cur))
-    }, 520)
+    if (!topCoverLayer || topCoverLayer.ready) return
+    if (coverLayerFallbackRef.current) clearTimeout(coverLayerFallbackRef.current)
+    const key = topCoverLayer.key
+    coverLayerFallbackRef.current = setTimeout(() => {
+      coverLayerFallbackRef.current = null
+      setCoverLayers((prev) => prev.map((l) => (l.key === key ? { ...l, ready: true } : l)))
+    }, 950)
     return () => {
-      if (coverSwapTimerRef.current) clearTimeout(coverSwapTimerRef.current)
+      if (coverLayerFallbackRef.current) {
+        clearTimeout(coverLayerFallbackRef.current)
+        coverLayerFallbackRef.current = null
+      }
     }
-  }, [incomingCover?.key, incomingCover?.ready, incomingCover?.url, incomingCover?.alt])
+  }, [topCoverLayer?.key, topCoverLayer?.ready])
+
+  useEffect(() => {
+    const top = coverLayers[coverLayers.length - 1]
+    if (!top?.ready || coverLayers.length <= 1) return
+    const timer = window.setTimeout(() => {
+      setCoverLayers((prev) => {
+        const last = prev[prev.length - 1]
+        if (!last || last.key !== top.key) return prev
+        return [last]
+      })
+    }, 820)
+    return () => window.clearTimeout(timer)
+  }, [coverLayers])
 
   // Shared-element FLIP glide from AlbumDetail sleeve into turntable sleeve position
   useLayoutEffect(() => {
@@ -703,7 +716,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
         <ClipBackdrop
           clip={currentClip}
           trackKey={`${currentTrack?.source ?? ''}:${currentTrack?.id ?? currentClip.index}`}
-          coverUrl={displayedCover.url ?? currentTrack?.coverUrl}
+          coverUrl={activeCoverUrl}
           palette={palette}
         />
       )}
@@ -725,42 +738,32 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                 onClick={toggleLyrics}
                 title={__t("Click on the cover to flip over to view the inner pages of the album")}
               >
-                <div className="cover-swap-layer cover-swap-base">
-                  <CoverArt
-                    key={displayedCover.url ?? 'empty-base'}
-                    src={displayedCover.url}
-                    alt={displayedCover.alt}
-                    highRes
-                    motionUrl={!showLyrics && !incomingCover ? currentMotionCoverUrl : null}
-                  />
-                </div>
-
-                {incomingCover && (
-                  <div
-                    key={incomingCover.key}
-                    className={`cover-swap-layer cover-swap-incoming ${
-                      incomingCover.ready ? 'ready' : ''
-                    }`}
-                  >
-                    <CoverArt
-                      src={incomingCover.url}
-                      alt={incomingCover.alt}
-                      highRes
-                      motionUrl={!showLyrics ? currentMotionCoverUrl : null}
-                      onImageLoad={() => {
-                        requestAnimationFrame(() => {
-                          requestAnimationFrame(() => {
-                            setIncomingCover((prev) =>
-                              prev && prev.key === incomingCover.key && !prev.ready
-                                ? { ...prev, ready: true }
-                                : prev
-                            )
-                          })
-                        })
-                      }}
-                    />
-                  </div>
-                )}
+                {coverLayers.map((layer, idx) => {
+                  const isTop = idx === coverLayers.length - 1
+                  const isIncoming = coverLayers.length > 1 && isTop
+                  return (
+                    <div
+                      key={layer.key}
+                      className={`cover-swap-layer ${
+                        isIncoming
+                          ? `cover-swap-incoming ${layer.ready ? 'ready' : ''}`
+                          : 'cover-swap-base'
+                      }`}
+                    >
+                      <CoverArt
+                        src={layer.url}
+                        alt={layer.alt}
+                        highRes
+                        motionUrl={
+                          !showLyrics && !isIncoming && coverLayers.length === 1
+                            ? currentMotionCoverUrl
+                            : null
+                        }
+                        onImageLoad={() => markCoverLayerReady(layer.key)}
+                      />
+                    </div>
+                  )
+                })}
               </div>
 
               <div className="sleeve-flip-face sleeve-flip-back">
@@ -802,6 +805,14 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
               isPlaying={isPlaying && !isFlippingSide}
               currentTime={currentTime}
               duration={duration}
+              holdOnGroove={
+                Boolean(currentTrack) &&
+                !isFlippingSide &&
+                (playbackStatus === 'resolving' ||
+                  playbackStatus === 'buffering' ||
+                  playbackStatus === 'retrying' ||
+                  playbackStatus === 'stalled')
+              }
               onTogglePlay={() => void togglePlayPause()}
               onSeek={seekTo}
             />

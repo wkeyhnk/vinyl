@@ -6,6 +6,8 @@ interface TonearmProps {
   isPlaying: boolean
   currentTime: number
   duration: number
+  /** True while a track is loading/retrying/stalled so the arm must not park between tracks. */
+  holdOnGroove?: boolean
   onTogglePlay: () => void
   onSeek: (timeSec: number) => void
 }
@@ -18,6 +20,7 @@ export const Tonearm: React.FC<TonearmProps> = ({
   isPlaying,
   currentTime,
   duration,
+  holdOnGroove = false,
   onTogglePlay,
   onSeek
 }) => {
@@ -33,9 +36,10 @@ export const Tonearm: React.FC<TonearmProps> = ({
   const ratio = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0
   const activeRatio = dragProgress ?? ratio
 
+  const onGroove = isPlaying || holdOnGroove
   const angle = dragging
     ? OUTER_GROOVE_ANGLE + activeRatio * (INNER_GROOVE_ANGLE - OUTER_GROOVE_ANGLE)
-    : isPlaying
+    : onGroove
       ? OUTER_GROOVE_ANGLE + ratio * (INNER_GROOVE_ANGLE - OUTER_GROOVE_ANGLE)
       : REST_ANGLE
 

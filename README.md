@@ -32,8 +32,9 @@
 - **Queue controls** — remove any track with the row cross (the playing track advances to the next one), restore it with Undo, and use the right-click track menu everywhere: play now, play next, add to queue, remove from queue, Favorites and add to playlist. The queue header shows and toggles shuffle / list repeat / single-track repeat; single-track repeat is session-only and resets when a new album or playlist starts.
 - **SoundCloud sign-in** — the login window opens instantly with a loading state and a retry screen if the page cannot load, keeps OAuth popups inside the same session, and refreshes the SoundCloud client id if profile loading fails.
 - **Yandex Music sign-in** — the device-code page opens in a browser that supports Google sign-in (Firefox when Chromium is the Linux default), with copy-link/retry fallbacks if Google blocks the page.
+- **Yandex Music full playback** — stream resolution uses the classic OAuth request headers again, so Yandex returns full tracks rather than 30-second previews; preview-only streams are never cached or preloaded.
 - **YouTube Music sign-in** — Google sign-in opens in a real browser (Firefox when Chromium is the Linux default), and Vinyl reads the signed-in YouTube Music session through `yt-dlp --cookies-from-browser`; no blocked embedded Google window.
-- **Stable playback visuals** — changing tracks keeps the current vinyl palette, cover and backdrop until the next artwork is ready, so discs and backgrounds never flash white; the last active library space is also restored after restarts, even after playing tracks from other sources.
+- **Stable playback visuals** — changing tracks keeps the current vinyl palette, cover and backdrop until the next artwork is ready. The tonearm stays on the record while a track is loading instead of swinging to park on every skip, and album sleeves use a preloaded cover stack so changing albums never flashes black. The last active library space is also restored after restarts, even after playing tracks from other sources.
 - **Smooth track handoff** — the next track is resolved and preloaded into the idle audio deck while the current one plays; the current track stays audible until the next is ready, then fades smoothly. Transient buffer gaps no longer flash the buffering indicator.
 - **Personalized Explore** — Yandex Music recommendations use the account's liked tracks, playlists and listening history via “Моя волна” and similar tracks instead of a generic chart; continuous radio loads fresh batches and works in the All sources view.
 - **Sources hub** — animated source manager with clear statuses (connected / not connected / disabled), connected-source counters and up to three connected source logos on the “All sources” badge.
@@ -107,16 +108,16 @@ Prebuilt packages are attached to the [latest release](https://github.com/wkeyhn
 
 | Package | File | Notes |
 | --- | --- | --- |
-| AppImage | `Vinyl-1.1.5-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
-| Debian package | `Vinyl-1.1.5-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
-| Windows installer | `Vinyl-1.1.5-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
-| Windows portable | `Vinyl-1.1.5-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
+| AppImage | `Vinyl-1.1.6-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
+| Debian package | `Vinyl-1.1.6-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
+| Windows installer | `Vinyl-1.1.6-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
+| Windows portable | `Vinyl-1.1.6-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
 
 **AppImage**
 
 ```bash
-chmod +x Vinyl-1.1.5-linux-x86_64.AppImage
-./Vinyl-1.1.5-linux-x86_64.AppImage
+chmod +x Vinyl-1.1.6-linux-x86_64.AppImage
+./Vinyl-1.1.6-linux-x86_64.AppImage
 ```
 
 If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
@@ -124,14 +125,14 @@ If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
 **Debian / Ubuntu**
 
 ```bash
-sudo apt install ./Vinyl-1.1.5-linux-amd64.deb
+sudo apt install ./Vinyl-1.1.6-linux-amd64.deb
 ```
 
 Then start **Vinyl** from your application launcher or run `/opt/Vinyl/vinyl-player` in a terminal.
 
 **Windows 10/11**
 
-Run `Vinyl-1.1.5-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.1.5-win-x64-portable.exe` without installation.
+Run `Vinyl-1.1.6-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.1.6-win-x64-portable.exe` without installation.
 
 The builds are currently unsigned, so Windows SmartScreen may show a warning — choose **More info → Run anyway**.
 

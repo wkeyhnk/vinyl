@@ -932,7 +932,7 @@ export function registerIpcHandlers(deps: {
       } else {
         res = await registry.get(track.source).resolveStreamUrl(track, quality)
       }
-      if (res && res.url) {
+      if (res && res.url && !res.isPreviewOnly) {
         streamResolutionCache.set(key, { at: Date.now(), res })
         if (streamResolutionCache.size > 180) {
           const oldest = streamResolutionCache.keys().next().value
@@ -963,7 +963,8 @@ export function registerIpcHandlers(deps: {
     async (_e, track: Track, quality: AudioQuality) => {
       if (!track?.source) return null
       try {
-        return await resolveStreamCached(track, quality)
+        const res = await resolveStreamCached(track, quality)
+        return res?.isPreviewOnly ? null : res
       } catch {
         return null
       }

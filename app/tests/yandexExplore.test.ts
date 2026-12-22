@@ -19,7 +19,7 @@ function jsonResponse(data: unknown) {
     status: 200,
     headers: new Headers({ 'content-type': 'application/json' }),
     json: async () => data,
-    text: async () => JSON.stringify(data)
+    text: async (): Promise<string> => JSON.stringify(data)
   }
 }
 
@@ -140,5 +140,68 @@ describe('Yandex personalized Explore', () => {
     const provider = new YandexMusicProvider(ctx)
     const feed = await provider.getExploreFeed(0)
     expect(feed.guessYouLike.some((t) => t.id === 'chart-1')).toBe(true)
+  })
+})
+
+describe('Yandex stream resolution headers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps download-info on the classic OAuth headers without the Android client override', async () => {
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/tracks/123/download-info')) {
+        return jsonResponse({
+          result: [
+            {
+              codec: 'mp3',
+              bitrateInKbps: 320,
+              preview: false,
+              downloadInfoUrl: 'https://example.test/download-info/123'
+            }
+          ]
+        })
+      }
+      if (url === 'https://example.test/download-info/123') {
+        return {
+          ok: true,
+          status: 200,
+          text: async (): Promise<string> =>
+            '<download-info><host>mds.storage.yandex.net</host><path>/rmusic/test</path><ts>abc</ts><s>sig</s></download-info>'
+        }
+      }
+      return jsonResponse({ result: {} })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      vault: {
+        get: () => ({ source: 'yandex', token: 'token', cookie: '', profile: {} })
+      },
+      db: {},
+      cache: {}
+    } as unknown as ProviderContext
+    const provider = new YandexMusicProvider(ctx)
+    const res = await provider.resolveStreamUrl(
+      {
+        id: '123',
+        source: 'yandex',
+        title: 'Track',
+        artist: 'Artist',
+        albumId: 'a',
+        albumTitle: 'Album',
+        duration: 180
+      },
+      'high'
+    )
+
+    const infoCall = fetchMock.mock.calls.find((c) => String(c[0]).includes('/download-info'))!
+    const headers = (infoCall[1]?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe('OAuth token')
+    expect(headers['User-Agent']).toBeTruthy()
+    expect(headers['X-Yandex-Music-Client']).toBeUndefined()
+    expect(res.url).toContain('vinyl-local://stream/')
+    expect(res.isPreviewOnly).toBe(false)
   })
 })

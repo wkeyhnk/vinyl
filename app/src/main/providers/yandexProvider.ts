@@ -184,8 +184,11 @@ export class YandexMusicProvider implements OnlineMusicProvider {
 
   private headers(): Record<string, string> {
     const token = this.token()
-    const base: Record<string, string> = { 'User-Agent': UA, 'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER }
-    return token ? { ...base, Authorization: `OAuth ${token}` } : base
+    return token ? { 'User-Agent': UA, Authorization: `OAuth ${token}` } : { 'User-Agent': UA }
+  }
+
+  private exploreHeaders(): Record<string, string> {
+    return { ...this.headers(), 'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER }
   }
 
   private async api(path: string, params?: Record<string, string | number>): Promise<any> {
@@ -976,7 +979,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
           Object.entries(params).map(([k, v]) => [k, String(v)] as [string, string])
         ).toString()}`
       : ''
-    return fetchJson(`${API}${path}${query}`, { headers: this.headers() }, timeoutMs)
+    return fetchJson(`${API}${path}${query}`, { headers: this.exploreHeaders() }, timeoutMs)
   }
 
   private rememberExploreTracks(tracks: Track[]): void {
