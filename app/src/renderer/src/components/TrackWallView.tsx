@@ -1,36 +1,23 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowUpRight,
   Check,
   Dices,
-  Heart,
-  ListPlus,
   Loader2,
   Pause,
   Play,
   Plus,
-  Repeat,
-  Repeat1,
   Search,
   Shuffle,
-  SkipBack,
-  SkipForward,
   X
 } from 'lucide-react'
-import {
-  findActiveLyricIndex,
-  findPreviewLyricIndex,
-  getVisibleTranslation
-} from '../../../shared/lrcParser'
 import { getConnectedSearchSources } from '../../../shared/searchFilter'
 import { layoutLatin, matchesQuery, normalizeSearch } from '../../../shared/wallSearch'
-import type { LyricLine, Track } from '../../../shared/types'
+import type { Album, Track } from '../../../shared/types'
 import { favoriteTrackKey, useAppStore } from '../store/useAppStore'
-import { formatDuration } from '../utils/formatTime'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { CoverArt } from './CoverArt'
-import { useMonotonicPlaybackTime } from './LyricsOverlay'
+import { HeroSpotlightTile } from './AlbumCollageView'
 
 /* ---- Same bento engine/templates as the album wall ---- */
 interface BentoSlot {
@@ -171,13 +158,53 @@ function hueForKey(key: string): number {
   return h % 360
 }
 
-function orderTracksBySeed(baseTracks: Track[], seed: number): Track[] {
-  if (seed === 0 || baseTracks.length <= 1) return baseTracks
-  return [...baseTracks].sort((a, b) => {
-    const ha = hashCoord(a.id.length + a.source.length, a.title.charCodeAt(0) || 1, 7, seed)
-    const hb = hashCoord(b.id.length + b.source.length, b.title.charCodeAt(0) || 1, 7, seed)
-    return ha - hb
-  })
+function visualGroupKey(track: Track): string {
+  const cover = String(track.coverUrl ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/[?#].*$/, '')
+  if (cover) return `cover:${cover}`
+  return `album:${normalizeSearch(track.albumTitle)}|${normalizeSearch(track.artist)}`
+}
+
+/**
+ * Space tracks sharing the same cover/album as far apart as possible across the whole
+ * 773-track deck: occurrences of one cover are evenly distributed, and the order is rotated
+ * per layout seed. No track repeats until the entire library has been shown once.
+ */
+function spacedTrackOrder(baseTracks: Track[], seed: number): Track[] {
+  const n = baseTracks.length
+  if (n <= 1) return baseTracks
+  const groups = new Map<string, Track[]>()
+  for (const t of baseTracks) {
+    const key = visualGroupKey(t)
+    const list = groups.get(key)
+    if (list) list.push(t)
+    else groups.set(key, [t])
+  }
+  type Event = { pos: number; groupHash: number; j: number; track: Track }
+  const events: Event[] = []
+  let gIdx = 0
+  for (const [key, groupTracks] of groups) {
+    const count = groupTracks.length
+    const gh = hashCoord(gIdx + 1, key.length, seed + 3, 17)
+    // Rotate and re-order the group's own tracks on shuffle, while keeping the group phase stable.
+    const ordered = seed === 0 ? groupTracks : [...groupTracks].sort(
+      (a, b) =>
+        hashCoord(a.id.length, b.id.length, (a.title.charCodeAt(0) || 1) ^ (b.title.charCodeAt(0) || 1), seed) -
+        hashCoord(b.id.length, a.id.length, (a.title.charCodeAt(0) || 1) ^ (b.title.charCodeAt(0) || 1), seed)
+    )
+    const step = n / count
+    const phase = seed === 0 ? 0 : hashCoord(gIdx + 7, count, seed, 29) % Math.max(1, Math.floor(n))
+    for (let j = 0; j < count; j++) {
+      const pos = (phase + j * step) % n
+      events.push({ pos, groupHash: gh, j, track: ordered[j] })
+    }
+    gIdx++
+  }
+  events.sort((a, b) => a.pos - b.pos || a.groupHash - b.groupHash || a.j - b.j)
+  return events.map((e) => e.track)
 }
 
 function pickBlockSlotTrack(
@@ -186,7 +213,8 @@ function pickBlockSlotTrack(
   tx: number,
   ty: number,
   slotIdx: number,
-  seed: number
+  seed: number,
+  originCount: number
 ): Track | undefined {
   const len = tracks.length
   if (len === 0) return undefined
@@ -194,7 +222,7 @@ function pickBlockSlotTrack(
     const base =
       spiralIdx === 0
         ? slotIdx
-        : CENTER_NON_HERO_COUNT + (spiralIdx - 1) * SURROUND_SLOT_COUNT + slotIdx
+        : originCount + (spiralIdx - 1) * SURROUND_SLOT_COUNT + slotIdx
     return tracks[base % len]
   }
   return tracks[hashCoord(tx, ty, slotIdx, seed) % len]
@@ -209,9 +237,11 @@ function locationForTrackIndex(
   macroH: number
 ): WorldLocation | null {
   if (index < 0) return null
-  if (index < (isFloatingMode ? SURROUND_SLOT_COUNT : CENTER_NON_HERO_COUNT)) {
-    const slots = isFloatingMode ? getSurroundSlots(0, 0) : CENTER_BLOCK_SLOTS.slice(1)
-    const slot = slots[index]
+  const originCount = isFloatingMode ? SURROUND_SLOT_COUNT : CENTER_NON_HERO_COUNT
+  if (index < originCount) {
+    const slot = isFloatingMode
+      ? getSurroundSlots(0, 0)[index]
+      : CENTER_BLOCK_SLOTS[index + 1]
     if (!slot) return null
     return {
       tx: 0,
@@ -220,7 +250,7 @@ function locationForTrackIndex(
       cy: (slot.r + slot.h / 2) * cellSize
     }
   }
-  const offset = index - CENTER_NON_HERO_COUNT
+  const offset = index - originCount
   const blockIdx = 1 + Math.floor(offset / SURROUND_SLOT_COUNT)
   const slotIdx = offset % SURROUND_SLOT_COUNT
   const coord = SPIRAL_COORDS[blockIdx]
@@ -235,7 +265,22 @@ function locationForTrackIndex(
   }
 }
 
-/* ---- Track tile: album-wall styling + colored block tint + labels ---- */
+function trackAsAlbum(track: Track): Album {
+  return {
+    id: track.albumId || `track:${track.source}:${track.id}`,
+    source: track.source,
+    title: track.title,
+    artist: track.artist,
+    coverUrl: track.coverUrl,
+    year: track.year,
+    genre: track.genre,
+    trackCount: 1,
+    totalPlayCount: 0,
+    collectedTrackCount: 0
+  }
+}
+
+/* ---- Track tile: exact album-wall tile styling + track labels ---- */
 interface TrackTileProps {
   track: Track
   tileKey: string
@@ -244,9 +289,6 @@ interface TrackTileProps {
   width: number
   height: number
   isLarge: boolean
-  isSelected: boolean
-  isMatch: boolean
-  isDim: boolean
   isCurrent: boolean
   isPlayingTile: boolean
   dragMovedRef: React.MutableRefObject<boolean>
@@ -261,16 +303,12 @@ const TrackTile: React.FC<TrackTileProps> = React.memo(
     width,
     height,
     isLarge,
-    isSelected,
-    isMatch,
-    isDim,
     isCurrent,
     isPlayingTile,
     dragMovedRef,
     onPlayTrack
   }) => {
     const key = favoriteTrackKey(track)
-    const hue = hueForKey(key)
     const play = () => {
       if (dragMovedRef.current) return
       onPlayTrack(track)
@@ -279,10 +317,11 @@ const TrackTile: React.FC<TrackTileProps> = React.memo(
       <div
         role="button"
         tabIndex={0}
-        className={`collage-tile track-tile ${isLarge ? 'is-large' : ''} ${isSelected ? 'is-selected' : ''} ${
-          isMatch ? 'is-track-match' : ''
-        } ${isDim ? 'is-track-dim' : ''} ${isCurrent ? 'is-track-current' : ''}`}
-        style={{ left, top, width, height, '--track-hue': hue } as React.CSSProperties}
+        data-track-key={key}
+        className={`collage-tile track-tile ${isLarge ? 'is-large' : ''} ${
+          isCurrent ? 'is-track-current' : ''
+        }`}
+        style={{ left, top, width, height }}
         onClick={play}
         onKeyDown={(ev) => {
           if (ev.key === 'Enter' || ev.key === ' ') {
@@ -295,7 +334,6 @@ const TrackTile: React.FC<TrackTileProps> = React.memo(
         <div className="collage-tile-flipper">
           <div className="collage-tile-inner collage-tile-face collage-tile-front track-tile-inner">
             <CoverArt src={track.coverUrl} alt={track.title} thumb={!isLarge} eager />
-            <div className="track-tile-color" aria-hidden="true" />
             <div className="collage-tile-scrim" />
             <div className="collage-tile-meta">
               <div className="collage-tile-title">{track.title}</div>
@@ -318,299 +356,6 @@ const TrackTile: React.FC<TrackTileProps> = React.memo(
   }
 )
 
-/* ---- Floating / embedded player card (same Liquid Glass hero as album wall) ---- */
-interface TrackHeroCardProps {
-  fallbackTrack: Track | null
-  left?: number
-  top?: number
-  width: number
-  height: number
-  floating?: boolean
-  isFocusPulsing?: boolean
-  onSingleClick?: () => void
-  onDoubleClick?: (el: HTMLElement) => void
-  dragMovedRef?: React.MutableRefObject<boolean>
-}
-
-const TrackHeroCard: React.FC<TrackHeroCardProps> = React.memo(
-  ({
-    fallbackTrack,
-    left = 0,
-    top = 0,
-    width,
-    height,
-    floating = false,
-    isFocusPulsing = false,
-    onSingleClick,
-    onDoubleClick,
-    dragMovedRef
-  }) => {
-    const currentTrack = useAppStore((s) => s.currentTrack)
-    const currentMotionCoverUrl = useAppStore((s) => s.currentMotionCoverUrl)
-    const isPlaying = useAppStore((s) => s.isPlaying)
-    const palette = useAppStore((s) => s.playerPalette)
-    const currentTime = useAppStore((s) => s.currentTime)
-    const duration = useAppStore((s) => s.duration)
-    const lyrics = useAppStore((s) => s.lyrics)
-    const shuffle = useAppStore((s) => s.shuffle)
-    const repeatMode = useAppStore((s) => s.repeatMode)
-    const favoriteKeys = useAppStore((s) => s.favoriteKeys)
-    const togglePlayPause = useAppStore((s) => s.togglePlayPause)
-    const playNext = useAppStore((s) => s.playNext)
-    const playPrev = useAppStore((s) => s.playPrev)
-    const seekTo = useAppStore((s) => s.seekTo)
-    const toggleShuffle = useAppStore((s) => s.toggleShuffle)
-    const cycleRepeatMode = useAppStore((s) => s.cycleRepeatMode)
-    const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
-    const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
-    const openPlayerView = useAppStore((s) => s.openPlayerView)
-    const playTrackList = useAppStore((s) => s.playTrackList)
-
-    const track = currentTrack ?? fallbackTrack
-    const hasTrack = Boolean(currentTrack)
-    const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, true)
-    const playbackProgress =
-      currentTrack && duration > 0 ? Math.max(0, Math.min(1, smoothTime / duration)) : 0
-
-    const activeIdx = useMemo(
-      () => (lyrics.length > 0 ? findActiveLyricIndex(lyrics, smoothTime) : -1),
-      [lyrics, smoothTime]
-    )
-    const previewIdx = useMemo(
-      () => (activeIdx < 0 && lyrics.length > 0 ? findPreviewLyricIndex(lyrics, smoothTime) : -1),
-      [activeIdx, lyrics, smoothTime]
-    )
-    const focusIdx = activeIdx >= 0 ? activeIdx : previewIdx
-    const activeLine = focusIdx >= 0 ? lyrics[focusIdx] : null
-    const nextLine = activeIdx >= 0 ? lyrics[activeIdx + 1] : null
-    const focusLine: LyricLine | null = activeLine
-    const translation = focusLine ? getVisibleTranslation(focusLine) : undefined
-
-    if (!track) return null
-    const isFavorite = favoriteKeys.has(favoriteTrackKey(track))
-    const modeTitle = shuffle
-      ? __t("Shuffle (click to cycle through the list)")
-      : repeatMode === 'one'
-        ? __t("Single loop (click to switch to random play)")
-        : repeatMode === 'all'
-          ? __t("List loop (click to switch single loop)")
-          : __t("Play sequentially (click to switch list loop)")
-
-    const handleProgressPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      e.stopPropagation()
-      if (!currentTrack || duration <= 0) return
-      const bar = e.currentTarget
-      const scrub = (clientX: number) => {
-        const rect = bar.getBoundingClientRect()
-        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
-        seekTo(ratio * duration)
-      }
-      scrub(e.clientX)
-      const onMove = (ev: PointerEvent) => scrub(ev.clientX)
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove)
-        window.removeEventListener('pointerup', onUp)
-      }
-      window.addEventListener('pointermove', onMove)
-      window.addEventListener('pointerup', onUp)
-    }
-
-    const style: React.CSSProperties = floating
-      ? { width, height }
-      : { left: left + 4, top: top + 4, width: width - 8, height: height - 8 }
-
-    return (
-      <div
-        className={`collage-hero-tile track-hero-tile ${floating ? 'is-floating' : ''} ${
-          isFocusPulsing ? 'focus-pulse' : ''
-        }`}
-        style={style}
-        onClick={(ev) => {
-          const target = ev.target as HTMLElement
-          if (dragMovedRef?.current || target.closest('.collage-interactive-ctrl')) return
-          onSingleClick?.()
-        }}
-        onDoubleClick={(ev) => {
-          if ((ev.target as HTMLElement).closest('.collage-interactive-ctrl')) return
-          onDoubleClick?.(ev.currentTarget)
-        }}
-      >
-        <div className="collage-spotlight-art">
-          <CoverArt
-            src={track.coverUrl}
-            alt={track.title}
-            highRes
-            eager
-            motionUrl={currentTrack ? currentMotionCoverUrl : null}
-          />
-          <div className="collage-spotlight-scrim" />
-        </div>
-
-        <div className="collage-spotlight-top">
-          <div key={favoriteTrackKey(track)} className="collage-spotlight-heading collage-heading-swap">
-            <div className="collage-spotlight-title">{track.title}</div>
-            <div className="collage-spotlight-artist">{track.artist}</div>
-          </div>
-          <div className="collage-spotlight-top-btns collage-interactive-ctrl">
-            <button
-              className="collage-micro-box-btn"
-              onClick={(e) => {
-                e.stopPropagation()
-                openPlaylistPicker(track)
-              }}
-              title={__t("Add to playlist")}
-              aria-label={__t("Add to playlist")}
-            >
-              <ListPlus size={14} />
-            </button>
-            <button
-              className={`collage-micro-box-btn ${isFavorite ? 'liked' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                void toggleLikeTrack(track)
-              }}
-              title={isFavorite ? __t("Remove from Favorites") : __t("Add to Favorites")}
-              aria-label={isFavorite ? __t("Remove from Favorites") : __t("Add to Favorites")}
-            >
-              <Heart size={13} fill={isFavorite ? 'currentColor' : 'none'} />
-            </button>
-          </div>
-        </div>
-
-        <div className="collage-spotlight-lyrics track-hero-lyrics">
-          {lyrics.length === 0 || !hasTrack ? (
-            <div className="collage-lyric-placeholder">
-              <span>
-                {hasTrack
-                  ? __t("Pure music / No synchronized lyrics yet")
-                  : __t("Double-click the card or press play to start this track")}
-              </span>
-            </div>
-          ) : focusLine ? (
-            <>
-              <div className={`track-hero-lyric ${activeIdx >= 0 ? 'is-active' : 'is-preview'}`}>
-                {focusLine.text}
-              </div>
-              {translation && <div className="track-hero-trans">{translation}</div>}
-              {nextLine && <div className="track-hero-next">{nextLine.text}</div>}
-            </>
-          ) : (
-            <div className="collage-lyric-placeholder">
-              <span>{__t("Pure music / No synchronized lyrics yet")}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="collage-spotlight-footer collage-interactive-ctrl">
-          <div
-            className="collage-progress-track"
-            onPointerDown={handleProgressPointerDown}
-            role="slider"
-            aria-label={__t("Playback progress")}
-            aria-valuemin={0}
-            aria-valuemax={Math.round(duration)}
-            aria-valuenow={Math.round(smoothTime)}
-          >
-            <div
-              className="collage-progress-fill"
-              style={{ width: `${(playbackProgress * 100).toFixed(2)}%` }}
-            >
-              <span className="collage-progress-thumb" />
-            </div>
-          </div>
-
-          <div className="collage-spotlight-bottom">
-            <div className="collage-spotlight-controls">
-              <button
-                className="collage-ctrl-btn"
-                disabled={!currentTrack}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void playPrev()
-                }}
-                title={__t("Previous song")}
-              >
-                <SkipBack size={14} />
-              </button>
-              <button
-                className="collage-ctrl-btn collage-ctrl-play"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (currentTrack) void togglePlayPause()
-                  else void playTrackList([track], 0, false)
-                }}
-                title={currentTrack ? (isPlaying ? __t("Pause") : __t("Play")) : __t("Play")}
-              >
-                {isPlaying ? (
-                  <Pause size={15} fill="currentColor" />
-                ) : (
-                  <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
-                )}
-              </button>
-              <button
-                className="collage-ctrl-btn"
-                disabled={!currentTrack}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void playNext()
-                }}
-                title={__t("next song")}
-              >
-                <SkipForward size={14} />
-              </button>
-              <button
-                className={`collage-ctrl-btn ${shuffle ? 'active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggleShuffle()
-                }}
-                title={modeTitle}
-                aria-label={__t("Shuffle")}
-              >
-                <Shuffle size={13} />
-              </button>
-              <button
-                className={`collage-ctrl-btn ${repeatMode !== 'off' ? 'active' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  cycleRepeatMode()
-                }}
-                title={
-                  repeatMode === 'one'
-                    ? __t("Repeat one track")
-                    : repeatMode === 'all'
-                      ? __t("Repeat all")
-                      : __t("Repeat")
-                }
-                aria-label={__t("Repeat")}
-              >
-                {repeatMode === 'one' ? <Repeat1 size={13} /> : <Repeat size={13} />}
-              </button>
-            </div>
-            <div className="collage-spotlight-time">
-              <span>
-                {formatDuration(currentTrack ? smoothTime : 0)} / {formatDuration(track.duration)}
-              </span>
-              {currentTrack && (
-                <button
-                  className="collage-ctrl-btn"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    openPlayerView()
-                  }}
-                  title={__t("Full screen vinyl interface")}
-                >
-                  <ArrowUpRight size={14} />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-)
-
 /* ---- Memoized 8x6 macro block of the infinite bento wall ---- */
 interface TrackMacroBlockProps {
   tx: number
@@ -620,10 +365,9 @@ interface TrackMacroBlockProps {
   macroH: number
   tracks: Track[]
   layoutSeed: number
-  spotlightTrack: Track | null
+  spotlightAlbum: Album | null
+  originCount: number
   hasFloatingSpotlight: boolean
-  selectedTrackKey: string | null
-  matchKeys: Set<string> | null
   currentKey: string | null
   isPlaying: boolean
   isFocusPulsing: boolean
@@ -642,10 +386,9 @@ const TrackMacroBlock: React.FC<TrackMacroBlockProps> = React.memo(
     macroH,
     tracks,
     layoutSeed,
-    spotlightTrack,
+    spotlightAlbum,
+    originCount,
     hasFloatingSpotlight,
-    selectedTrackKey,
-    matchKeys,
     currentKey,
     isPlaying,
     isFocusPulsing,
@@ -679,31 +422,38 @@ const TrackMacroBlock: React.FC<TrackMacroBlockProps> = React.memo(
           const width = slot.w * cellSize
           const height = slot.h * cellSize
 
-          if (slot.hero && spotlightTrack) {
+          if (slot.hero && spotlightAlbum) {
             return (
-              <TrackHeroCard
+              <HeroSpotlightTile
                 key="hero-spotlight"
-                fallbackTrack={spotlightTrack}
+                spotlightAlbum={spotlightAlbum}
                 left={left}
                 top={top}
                 width={width}
                 height={height}
                 isFocusPulsing={isFocusPulsing}
                 onSingleClick={onSelectHero}
-                onDoubleClick={onPlayHero}
+                onDoubleClick={() => onPlayHero()}
                 dragMovedRef={dragMovedRef}
+                onFallbackOpen={onPlayHero}
               />
             )
           }
 
           const slotIdx = nonHeroCounter++
-          const track = pickBlockSlotTrack(tracks, spiralIdx, tx, ty, slotIdx, layoutSeed)
+          const track = pickBlockSlotTrack(
+            tracks,
+            spiralIdx,
+            tx,
+            ty,
+            slotIdx,
+            layoutSeed,
+            originCount
+          )
           if (!track) return null
           const key = favoriteTrackKey(track)
           const tileKey = `${tx}:${ty}:${sIdx}`
           const isLarge = slot.w >= 2 && slot.h >= 2
-          const isMatch = Boolean(matchKeys && matchKeys.has(key))
-          const isDim = Boolean(matchKeys && !isMatch)
           return (
             <TrackTile
               key={tileKey}
@@ -714,9 +464,6 @@ const TrackMacroBlock: React.FC<TrackMacroBlockProps> = React.memo(
               width={width}
               height={height}
               isLarge={isLarge}
-              isSelected={selectedTrackKey === key}
-              isMatch={isMatch}
-              isDim={isDim}
               isCurrent={currentKey === key}
               isPlayingTile={currentKey === key && isPlaying}
               dragMovedRef={dragMovedRef}
@@ -754,7 +501,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   const [layoutSeed, setLayoutSeed] = useState(0)
   const [cellSize, setCellSize] = useState<number>(() => computeCellSize())
   const [macroRange, setMacroRange] = useState<MacroRange>({ minTx: -1, maxTx: 1, minTy: -1, maxTy: 1 })
-  const [selectedTrackKey, setSelectedTrackKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [activeMatchPos, setActiveMatchPos] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
@@ -835,7 +581,7 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   }, [libraryTracks, wallTracks])
 
   const orderedTracks = useMemo(
-    () => orderTracksBySeed(wallTrackList, layoutSeed),
+    () => spacedTrackOrder(wallTrackList, layoutSeed),
     [wallTrackList, layoutSeed]
   )
   const orderedTracksRef = useRef(orderedTracks)
@@ -869,11 +615,12 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
 
   const currentKey = currentTrack ? favoriteTrackKey(currentTrack) : null
   const isFloatingMode = Boolean(currentTrack)
-  const selectedTrack = useMemo(
-    () => orderedTracks.find((t) => favoriteTrackKey(t) === selectedTrackKey) ?? null,
-    [orderedTracks, selectedTrackKey]
+  const originCount = isFloatingMode ? SURROUND_SLOT_COUNT : CENTER_NON_HERO_COUNT
+  const spotlightTrack = currentTrack ?? orderedTracks[0] ?? null
+  const spotlightAlbum = useMemo(
+    () => (spotlightTrack ? trackAsAlbum(spotlightTrack) : null),
+    [spotlightTrack]
   )
-  const spotlightTrack = currentTrack ?? selectedTrack ?? orderedTracks[0] ?? null
 
   // Refs consumed by the RAF camera loop and keyboard handler (no re-renders per frame)
   const isPlayingRef = useRef(isPlaying)
@@ -940,16 +687,21 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   }, [])
 
   const glideCameraTo = useCallback(
-    (wx: number, wy: number, springRate = 0.16, snapDist = 2600) => {
+    (wx: number, wy: number, springRate = 0.16) => {
       const target = getCamForWorldPoint(wx, wy)
       const cam = camRef.current
       const dx = target.x - cam.x
       const dy = target.y - cam.y
       const dist = Math.hypot(dx, dy)
-      if (dist > snapDist) {
-        const scale = Math.min(920, snapDist * 0.4) / dist
-        cam.x = target.x - dx * scale
-        cam.y = target.y - dy * scale
+      // Far jumps must never pre-mount the huge rectangle between origin and target.
+      // Teleport most of the way, then spring the final visible stretch smoothly.
+      if (dist > 1500) {
+        const nearDist = 560
+        const ratio = Math.max(0, (dist - nearDist) / dist)
+        cam.x = target.x - dx * ratio
+        cam.y = target.y - dy * ratio
+        cam.vx = 0
+        cam.vy = 0
         if (worldRef.current) {
           worldRef.current.style.transform = `translate3d(${(-cam.x).toFixed(2)}px, ${(-cam.y).toFixed(2)}px, 0)`
         }
@@ -964,8 +716,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
       }
       macroRangeRef.current = merged
       setMacroRange(merged)
-      cam.vx = 0
-      cam.vy = 0
       cam.springRate = springRate
       cam.targetX = target.x
       cam.targetY = target.y
@@ -1209,7 +959,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
       const list = orderedTracksRef.current
       const idx = list.findIndex((t) => t.source === track.source && t.id === track.id)
       const cur = useAppStore.getState().currentTrack
-      setSelectedTrackKey(favoriteTrackKey(track))
       if (cur && cur.id === track.id && cur.source === track.source) {
         void togglePlayPause()
         return
@@ -1229,21 +978,14 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     })
   }, [])
 
-  const handlePlayHero = useCallback(
-    (el: HTMLElement) => {
-      const cur = useAppStore.getState().currentTrack
-      if (cur) {
-        openPlayerView()
-        return
-      }
-      if (spotlightTrack) {
-        handlePlayTrack(spotlightTrack)
-        return
-      }
-      void el
-    },
-    [handlePlayTrack, openPlayerView, spotlightTrack]
-  )
+  const handlePlayHero = useCallback(() => {
+    const cur = useAppStore.getState().currentTrack
+    if (cur) {
+      openPlayerView()
+      return
+    }
+    if (spotlightTrack) handlePlayTrack(spotlightTrack)
+  }, [handlePlayTrack, openPlayerView, spotlightTrack])
 
   // Keyboard type-to-find: matches all visible/non-visible tiles, glides to canonical tile.
   const playActiveMatch = useCallback(() => {
@@ -1339,15 +1081,48 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     setActiveMatchPos(0)
   }, [query])
 
-  // Glide the camera to the active match (and select it) when the query/selection changes.
+  // Direct DOM highlight: typing never re-renders the 9 macro blocks / 216 tiles.
+  const activeMatchKey =
+    activeMatchIdx !== null ? favoriteTrackKey(orderedTracks[activeMatchIdx]) : null
   useEffect(() => {
+    const root = worldRef.current
+    if (!root) return
+    const q = query.trim()
+    const keys = q ? matchKeySet : null
+    const activeKey = q ? activeMatchKey : null
+    const tiles = root.querySelectorAll<HTMLElement>('.track-tile')
+    for (const el of tiles) {
+      const key = el.dataset.trackKey || ''
+      const isMatch = Boolean(keys && keys.has(key))
+      const isActive = Boolean(activeKey && key === activeKey)
+      el.classList.toggle('is-track-match', isMatch)
+      el.classList.toggle('is-track-dim', Boolean(keys && !isMatch))
+      el.classList.toggle('is-track-active-match', isActive)
+    }
+  }, [query, matchKeySet, activeMatchKey, orderedTracks, macroRange, isFloatingMode])
+
+  // Debounced smooth camera arrival: no jump per keystroke, far matches teleport near
+  // the destination without mounting intermediate wall blocks.
+  const searchGlideTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (searchGlideTimerRef.current) {
+      window.clearTimeout(searchGlideTimerRef.current)
+      searchGlideTimerRef.current = null
+    }
     if (!query.trim() || activeMatchIdx === null) return
-    const track = orderedTracks[activeMatchIdx]
-    if (!track) return
-    setSelectedTrackKey(favoriteTrackKey(track))
-    const loc = locationForTrackIndex(activeMatchIdx, isFloatingMode, cellSize, macroW, macroH)
-    if (loc) glideCameraTo(loc.cx, loc.cy, 0.16)
-  }, [activeMatchIdx, query, orderedTracks, isFloatingMode, cellSize, macroW, macroH, glideCameraTo])
+    const matchIdx = activeMatchIdx
+    searchGlideTimerRef.current = window.setTimeout(() => {
+      searchGlideTimerRef.current = null
+      const loc = locationForTrackIndex(matchIdx, isFloatingMode, cellSize, macroW, macroH)
+      if (loc) glideCameraTo(loc.cx, loc.cy, 0.16)
+    }, 140)
+    return () => {
+      if (searchGlideTimerRef.current) {
+        window.clearTimeout(searchGlideTimerRef.current)
+        searchGlideTimerRef.current = null
+      }
+    }
+  }, [activeMatchIdx, query, isFloatingMode, cellSize, macroW, macroH, glideCameraTo])
 
   // Visible macro-blocks (bounded DOM, like album wall)
   const visibleBlocks = useMemo(() => {
@@ -1416,7 +1191,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   const handleShuffleWall = () => {
     manualInteractUntilRef.current = performance.now() + 1000
     setLayoutSeed((s) => s + 1)
-    setSelectedTrackKey(null)
     setIsShuffling(true)
     if (shuffleTimerRef.current) window.clearTimeout(shuffleTimerRef.current)
     shuffleTimerRef.current = window.setTimeout(() => setIsShuffling(false), 520)
@@ -1428,7 +1202,7 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     if (list.length === 0) return
     const idx = Math.floor(Math.random() * list.length)
     const track = list[idx]
-    setSelectedTrackKey(favoriteTrackKey(track))
+    void track
     void playTrackList(list, idx, false)
   }
 
@@ -1628,7 +1402,7 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
         <div
           ref={viewportRef}
           className={`collage-infinite-viewport ${isDragging ? 'is-dragging' : ''} ${
-            isFloatingMode && !hudHasQuery ? 'has-floating-layer' : ''
+            isFloatingMode ? 'has-floating-layer' : ''
           }`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1648,17 +1422,16 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
                   macroH={macroH}
                   tracks={orderedTracks}
                   layoutSeed={layoutSeed}
-                  spotlightTrack={!isFloatingMode && tx === 0 && ty === 0 ? spotlightTrack : null}
+                  spotlightAlbum={!isFloatingMode && tx === 0 && ty === 0 ? spotlightAlbum : null}
+                  originCount={originCount}
                   hasFloatingSpotlight={isFloatingMode}
-                  selectedTrackKey={selectedTrackKey}
-                  matchKeys={matchKeySet}
                   currentKey={currentKey}
                   isPlaying={isPlaying}
                   isFocusPulsing={!isFloatingMode && tx === 0 && ty === 0 && isFocusPulsing}
                   dragMovedRef={dragMovedRef}
                   onPlayTrack={handlePlayTrack}
                   onSelectHero={handleSelectHero}
-                  onPlayHero={() => handlePlayHero(worldRef.current as HTMLElement)}
+                  onPlayHero={handlePlayHero}
                 />
               ))}
             </div>
@@ -1667,18 +1440,31 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
         </div>
       )}
 
-      {/* Floating elevated now-playing card (hidden while typing so matched tiles stay visible) */}
-      {isFloatingMode && !hudHasQuery && currentTrack && orderedTracks.length > 0 && (
-        <div className="collage-floating-spotlight-layer" aria-label={__t("Playing suspended layer")}>
-          <TrackHeroCard
+      {/* Floating elevated now-playing card: exact album-wall hero + karaoke lyrics.
+          Kept mounted while typing (faded out) so search never causes mount/layout jank. */}
+      {isFloatingMode && currentTrack && spotlightAlbum && orderedTracks.length > 0 && (
+        <div
+          className={`collage-floating-spotlight-layer track-wall-floating-layer ${
+            hudHasQuery ? 'is-search-hidden' : ''
+          }`}
+          aria-label={__t("Playing suspended layer")}
+        >
+          <HeroSpotlightTile
             floating
-            fallbackTrack={currentTrack}
+            wallVisible={isVisible}
+            spotlightAlbum={spotlightAlbum}
+            left={0}
+            top={0}
             width={Math.max(300, Math.round(cellSize * 3 - 8))}
             height={Math.max(300, Math.round(cellSize * 3 - 8))}
             isFocusPulsing={isFocusPulsing}
             onSingleClick={handleSelectHero}
-            onDoubleClick={() => openPlayerView()}
+            onDoubleClick={() => {
+              if (useAppStore.getState().currentTrack) openPlayerView()
+              else handlePlayHero()
+            }}
             dragMovedRef={dragMovedRef}
+            onFallbackOpen={handlePlayHero}
           />
         </div>
       )}

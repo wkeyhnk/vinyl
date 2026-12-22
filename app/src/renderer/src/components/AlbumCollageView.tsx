@@ -35,7 +35,6 @@ import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { CoverArt } from './CoverArt'
-import { TrackWallView } from './TrackWallView'
 import {
   buildKaraokeTokens,
   renderKaraokeLine,
@@ -514,7 +513,7 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
 )
 
 /* ---- Isolated 60fps Hero Spotlight Tile (keeps the 150+ wall tiles at 0 re-renders/sec!) ---- */
-interface HeroSpotlightTileProps {
+export interface HeroSpotlightTileProps {
   spotlightAlbum: Album
   left: number
   top: number
@@ -526,9 +525,11 @@ interface HeroSpotlightTileProps {
   onSingleClick: () => void
   onDoubleClick: (el: HTMLElement) => void
   dragMovedRef: React.MutableRefObject<boolean>
+  /** When there is no current track yet, override the album-open action with track playback. */
+  onFallbackOpen?: () => void
 }
 
-const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
+export const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
   ({
     spotlightAlbum,
     left,
@@ -540,7 +541,8 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
     isFocusPulsing,
     onSingleClick,
     onDoubleClick,
-    dragMovedRef
+    dragMovedRef,
+    onFallbackOpen
   }) => {
     const currentTrack = useAppStore((s) => s.currentTrack)
     const currentMotionCoverUrl = useAppStore((s) => s.currentMotionCoverUrl)
@@ -754,7 +756,10 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
             ) : (
               <button
                 className="collage-micro-box-btn"
-                onClick={() => void openAlbum(spotlightAlbum)}
+                onClick={() => {
+                  if (onFallbackOpen) onFallbackOpen()
+                  else void openAlbum(spotlightAlbum)
+                }}
                 title={__t("open album")}
                 aria-label={__t("open album")}
               >
@@ -800,6 +805,7 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
                 className="collage-ctrl-btn collage-ctrl-play"
                 onClick={() => {
                   if (currentTrack) void togglePlayPause()
+                  else if (onFallbackOpen) onFallbackOpen()
                   else void openAlbum(spotlightAlbum)
                 }}
                 title={currentTrack ? (isPlaying ? __t("Pause") : __t("Play")) : __t("Open album")}
@@ -1214,7 +1220,7 @@ const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
   )
 }
 
-const AlbumCollageExperience: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
+export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const currentTrack = useAppStore((s) => s.currentTrack)
@@ -2456,42 +2462,5 @@ const AlbumCollageExperience: React.FC<{ isVisible?: boolean }> = ({ isVisible =
         </button>
       </div>
     </section>
-  )
-}
-
-
-export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
-  const collageMode = useAppStore((s) => s.collageMode)
-  const setCollageMode = useAppStore((s) => s.setCollageMode)
-  return (
-    <div className="collage-mode-root">
-      {collageMode === 'tracks' ? (
-        <TrackWallView isVisible={isVisible} />
-      ) : (
-        <AlbumCollageExperience isVisible={isVisible} />
-      )}
-      <div className="wall-mode-switch" role="tablist" aria-label={__t("Wall mode")}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={collageMode === 'albums'}
-          className={`wall-mode-btn ${collageMode === 'albums' ? 'is-active' : ''}`}
-          onClick={() => setCollageMode('albums')}
-        >
-          <Disc3 size={13} />
-          <span>{__t("Albums")}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={collageMode === 'tracks'}
-          className={`wall-mode-btn ${collageMode === 'tracks' ? 'is-active' : ''}`}
-          onClick={() => setCollageMode('tracks')}
-        >
-          <LayoutGrid size={13} />
-          <span>{__t("Tracks")}</span>
-        </button>
-      </div>
-    </div>
   )
 }

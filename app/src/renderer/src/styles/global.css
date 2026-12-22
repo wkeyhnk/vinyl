@@ -16368,26 +16368,6 @@ button {
   background: #07080b;
 }
 
-.track-wall-scene-v2 .collage-tile.track-tile .collage-tile-inner {
-  border-color: hsla(var(--track-hue, 220), 72%, 72%, 0.24);
-  background:
-    linear-gradient(150deg, hsla(var(--track-hue, 220), 58%, 36%, 0.9), #14171e 70%);
-}
-
-.track-tile-color {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(
-      150deg,
-      hsla(var(--track-hue, 220), 82%, 60%, 0.46) 0%,
-      hsla(var(--track-hue, 220), 70%, 40%, 0.16) 46%,
-      hsla(calc(var(--track-hue, 220) + 48), 78%, 48%, 0.34) 100%
-    );
-  opacity: 0.72;
-}
-
 .track-wall-scene-v2 .collage-tile.track-tile .collage-tile-meta {
   z-index: 3;
 }
@@ -16439,11 +16419,19 @@ button {
 }
 
 .collage-tile.track-tile.is-track-match .collage-tile-inner {
-  border-color: hsla(var(--track-hue, 220), 92%, 80%, 0.9);
+  border-color: rgba(255, 255, 255, 0.72);
   box-shadow:
-    0 22px 46px rgba(0, 0, 0, 0.56),
-    0 0 0 1px hsla(var(--track-hue, 220), 92%, 84%, 0.45),
-    0 0 28px hsla(var(--track-hue, 220), 92%, 64%, 0.5);
+    0 22px 46px rgba(0, 0, 0, 0.58),
+    0 0 0 1px rgba(255, 255, 255, 0.34),
+    0 0 30px rgba(255, 255, 255, 0.26);
+}
+
+.collage-tile.track-tile.is-track-active-match .collage-tile-inner {
+  border-color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 26px 54px rgba(0, 0, 0, 0.62),
+    0 0 0 2px rgba(255, 255, 255, 0.42),
+    0 0 38px rgba(255, 255, 255, 0.38);
 }
 
 .track-wall-scene-v2 .collage-tile.track-tile.is-track-match .collage-tile-inner,
@@ -16619,4 +16607,21 @@ button {
 
 .track-wall-scene-v2 .collage-infinite-viewport.has-floating-layer .collage-world-layer {
   filter: brightness(0.84) saturate(1.02);
+}
+
+.track-wall-scene-v2.is-wall-searching .collage-infinite-viewport.has-floating-layer .collage-world-layer {
+  filter: brightness(0.96) saturate(1.02);
+}
+
+.track-wall-floating-layer {
+  transition: opacity 180ms ease;
+}
+
+.track-wall-floating-layer.is-search-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.track-wall-floating-layer.is-search-hidden * {
+  pointer-events: none !important;
 }

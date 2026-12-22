@@ -21,7 +21,7 @@ import { VinylPlayer } from './components/VinylPlayer'
 import { LyricsOverlay } from './components/LyricsOverlay'
 
 const AlbumCollageView = lazy(() =>
-  import('./components/AlbumCollageView').then((m) => ({ default: m.AlbumCollageView }))
+  import('./components/WallView').then((m) => ({ default: m.WallView }))
 )
 const SearchOverlay = lazy(() =>
   import('./components/SearchOverlay').then((m) => ({ default: m.SearchOverlay }))
