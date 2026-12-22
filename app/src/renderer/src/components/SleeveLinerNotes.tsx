@@ -94,6 +94,7 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
   const queue = useAppStore((s) => s.queue)
   const isPlaying = useAppStore((s) => s.isPlaying)
   const playInsertedTrack = useAppStore((s) => s.playInsertedTrack)
+  const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
 
   const [albumDetail, setAlbumDetail] = useState<Album | null>(null)
@@ -232,6 +233,11 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
                 type="button"
                 className={`liner-track-row ${isCurrent ? 'is-current' : ''}`}
                 onClick={(e) => handleRowClick(e, idx)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  openTrackMenu(t, e.clientX, e.clientY, () => void playInsertedTrack(t))
+                }}
                 title={`${t.title}${t.duration > 0 ? ` · ${formatDuration(t.duration)}` : ''}`}
               >
                 <span className="liner-track-no">

@@ -12,6 +12,8 @@ import { LaunchSplash } from './components/LaunchSplash'
 import { OnboardingFlow } from './components/OnboardingFlow'
 import { LiquidGlassEngine } from './components/LiquidGlassEngine'
 import { QueueDrawer } from './components/QueueDrawer'
+import { ToastHost } from './components/ToastHost'
+import { TrackContextMenu } from './components/TrackContextMenu'
 import { RecordShelf } from './components/RecordShelf'
 import { SourceSwitcherBar } from './components/SourceSwitcherBar'
 import { TitleBar } from './components/TitleBar'
@@ -100,8 +102,6 @@ export const App: React.FC = () => {
       }),
     [effectiveMaterialLevel, glassColorMode, glassTintColor, resolvedTheme]
   )
-  const toastMessage = useAppStore((s) => s.toastMessage)
-  const toastAction = useAppStore((s) => s.toastAction)
   const bootstrap = useAppStore((s) => s.bootstrap)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const openSearchView = useAppStore((s) => s.openSearchView)
@@ -645,6 +645,7 @@ export const App: React.FC = () => {
           <AuthModal />
           <AddToPlaylistModal />
           <PlaylistTracksPickerModal />
+          <TrackContextMenu />
         </>
       )}
 
@@ -655,24 +656,7 @@ export const App: React.FC = () => {
       <OnboardingFlow />
 
       {/* Global Toast */}
-      {toastMessage && (
-        <div className="toast-banner">
-          <span>{toastMessage}</span>
-          {toastAction && (
-            <button
-              type="button"
-              className="toast-action-btn"
-              onClick={() => {
-                const action = toastAction
-                useAppStore.setState({ toastMessage: null, toastAction: null })
-                action.onClick()
-              }}
-            >
-              {toastAction.label}
-            </button>
-          )}
-        </div>
-      )}
+      <ToastHost />
 
       {/* Luxury Launch Ceremony Overlay (requires clicking "Click to enter" to reveal main stage) */}
       {showLaunchSplash && <LaunchSplash onEntered={() => setShowLaunchSplash(false)} />}

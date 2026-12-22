@@ -153,6 +153,17 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   const coverSizeRef = useRef(coverSize)
   coverSizeRef.current = coverSize
 
+  const itemsSignature = items.map((it) => it.id).join('|')
+  const prevItemsSignatureRef = useRef(itemsSignature)
+  const [listShift, setListShift] = useState(false)
+  useEffect(() => {
+    if (prevItemsSignatureRef.current === itemsSignature) return
+    prevItemsSignatureRef.current = itemsSignature
+    setListShift(true)
+    const timer = window.setTimeout(() => setListShift(false), 520)
+    return () => window.clearTimeout(timer)
+  }, [itemsSignature])
+
   const itemsCountRef = useRef(items.length)
   itemsCountRef.current = items.length
 
@@ -961,7 +972,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   return (
     <div
       ref={stageRef}
-      className="cf-stage-root"
+      className={`cf-stage-root ${listShift ? 'is-list-shift' : ''}`}
       onDragStart={(e) => e.preventDefault()}
       onWheel={handleWheel}
       onPointerDown={handleStagePointerDown}

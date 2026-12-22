@@ -16,6 +16,7 @@ export const ArtistDetail: React.FC = () => {
   const isPlaying = useAppStore((s) => s.isPlaying)
 
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
@@ -202,6 +203,13 @@ export const ArtistDetail: React.FC = () => {
                             key={`${track.id}-${idx}`}
                             className={`artist-track-row ${isCur ? 'is-active' : ''}`}
                             onClick={() => void playTrackList(hotTracks, idx, true)}
+                            onContextMenu={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              openTrackMenu(track, e.clientX, e.clientY, () =>
+                                void playTrackList(hotTracks, idx, true)
+                              )
+                            }}
                           >
                             <span className="artist-track-rank">
                               {isCur && isPlaying ? (

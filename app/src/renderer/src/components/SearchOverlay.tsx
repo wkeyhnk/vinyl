@@ -66,6 +66,7 @@ export const SearchOverlay: React.FC = () => {
   const openAlbum = useAppStore((s) => s.openAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const goBack = useAppStore((s) => s.goBack)
   const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
 
@@ -265,6 +266,13 @@ export const SearchOverlay: React.FC = () => {
                             tabIndex={0}
                             className="vsearch-track-row"
                             onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                            onContextMenu={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              openTrackMenu(track, e.clientX, e.clientY, () =>
+                                void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                              )
+                            }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault()

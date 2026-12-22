@@ -145,6 +145,13 @@ export interface OpenDetailOrigin {
   palette?: PaletteTheme
 }
 
+export interface TrackMenuState {
+  track: Track
+  x: number
+  y: number
+  playNow?: () => void
+}
+
 export const FAVORITES_PLAYLIST_ID = 'vinyl-favorites'
 export type PlaybackStatus =
   | 'idle'
@@ -234,6 +241,8 @@ export interface AppState {
   clipFadingOut: boolean
   toastMessage: string | null
   toastAction: { label: string; onClick: () => void } | null
+  toastId: number
+  trackMenu: TrackMenuState | null
 
   // Modals & Window State
   settings: AppSettings
@@ -244,7 +253,7 @@ export interface AppState {
   playlistTracksTarget: Playlist | null
   /** Replayable onboarding overlay; also shown automatically once for every profile. */
   showOnboarding: boolean
-  sourceHubTab: MusicSource
+  sourceHubTab: LibrarySource
   authModalSource: OnlineSource | null
   isMaximized: boolean
   isFullscreen: boolean
@@ -322,6 +331,12 @@ export interface AppState {
   seekTo: (timeSec: number) => void
   setVolume: (vol: number) => void
   reorderQueue: (fromIndex: number, toIndex: number) => void
+  /** Removes a queue row and returns it (or null) so the UI can offer Undo. */
+  removeFromQueue: (index: number) => Track | null
+  /** Removes a queue row with an Undo toast; deleting the playing track advances to the next one. */
+  removeQueueTrackAt: (index: number) => void
+  /** Puts a previously removed track back at its old queue position. */
+  restoreQueueTrack: (track: Track, index: number) => void
   retryCurrentTrack: () => Promise<void>
   syncClipPlaybackTime: (time: number, duration: number) => void
   handleClipEnded: () => void
@@ -389,12 +404,14 @@ export interface AppState {
 
   // Modals
   setShowSettings: (open: boolean) => void
-  openSourceHub: (tab?: MusicSource) => void
+  openSourceHub: (tab?: LibrarySource) => void
   closeSourceHub: () => void
-  setSourceHubTab: (tab: MusicSource) => void
+  setSourceHubTab: (tab: LibrarySource) => void
   setAuthModalSource: (source: OnlineSource | null) => void
   toggleFullscreen: () => Promise<void>
   showToast: (msg: string, action?: { label: string; onClick: () => void } | null) => void
+  openTrackMenu: (track: Track, x: number, y: number, playNow?: () => void) => void
+  closeTrackMenu: () => void
 }
 
 let audioEngine: VinylAudioEngine | null = null
@@ -785,6 +802,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   clipFadingOut: false,
   toastMessage: null,
   toastAction: null,
+  toastId: 0,
+  trackMenu: null,
 
   settings: DEFAULT_APP_SETTINGS,
   showSettings: false,
@@ -807,8 +826,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   showToast: (msg: string, action?: { label: string; onClick: () => void } | null) => {
     if (toastTimer) clearTimeout(toastTimer)
-    set({ toastMessage: msg, toastAction: action ?? null })
-    toastTimer = setTimeout(() => set({ toastMessage: null, toastAction: null }), action ? 6000 : 3200)
+    set((s) => ({
+      toastMessage: msg,
+      toastAction: action ?? null,
+      toastId: s.toastId + 1
+    }))
+    toastTimer = setTimeout(
+      () => set({ toastMessage: null, toastAction: null }),
+      action ? 8000 : 3200
+    )
+  },
+  openTrackMenu: (track: Track, x: number, y: number, playNow?: () => void) => {
+    set({ trackMenu: { track, x, y, playNow } })
+  },
+  closeTrackMenu: () => {
+    if (get().trackMenu) set({ trackMenu: null })
   },
 
   bootstrap: async () => {
@@ -2987,6 +3019,93 @@ export const useAppStore = create<AppState>((set, get) => ({
     persistPlaybackSession(get(), true)
   },
 
+  removeFromQueue: (index) => {
+    const st = get()
+    const { queue, queueIndex, currentTrack } = st
+    if (index < 0 || index >= queue.length) return null
+    const removed = queue[index]
+    const nextQueue = queue.filter((_, i) => i !== index)
+    const wasCurrent =
+      queueIndex === index ||
+      Boolean(
+        currentTrack &&
+          currentTrack.id === removed.id &&
+          currentTrack.source === removed.source
+      )
+
+    if (nextQueue.length === 0) {
+      if (autoSkipTimer) {
+        clearTimeout(autoSkipTimer)
+        autoSkipTimer = null
+      }
+      clearClipFadeOutTimer()
+      try {
+        audioEngine?.stopForTrackSwitch(false)
+      } catch {
+        // ignore
+      }
+      audioEngine?.pause()
+      restoredAudioPending = false
+      set({
+        queue: [],
+        queueIndex: -1,
+        currentTrack: null,
+        isPlaying: false,
+        isFlippingSide: false,
+        flipTargetSide: null,
+        playbackStatus: 'idle',
+        playbackError: null,
+        currentTime: 0,
+        duration: 0,
+        clipPlaybackActive: false,
+        clipFadingOut: false,
+        currentClip: null
+      })
+      persistPlaybackSession(get(), true)
+      syncMiniSnapshot(get(), true)
+      return removed
+    }
+
+    if (wasCurrent) {
+      const nextIndex = Math.min(index, nextQueue.length - 1)
+      set({ queue: nextQueue, queueIndex: nextIndex })
+      void get().playTrackList(nextQueue, nextIndex, false, get().crossAlbumHop)
+      return removed
+    }
+
+    let nextIndex = queueIndex
+    if (queueIndex < 0) nextIndex = -1
+    else if (index < queueIndex) nextIndex = queueIndex - 1
+    set({ queue: nextQueue, queueIndex: nextIndex })
+    persistPlaybackSession(get(), true)
+    return removed
+  },
+
+  removeQueueTrackAt: (index) => {
+    const removed = get().removeFromQueue(index)
+    if (!removed) return
+    get().showToast(__tTpl("Removed \"{0}\" from the queue", [removed.title]), {
+      label: __t("Undo"),
+      onClick: () => get().restoreQueueTrack(removed, index)
+    })
+  },
+
+  restoreQueueTrack: (track, index) => {
+    const st = get()
+    if (st.queue.some((t) => t.id === track.id && t.source === track.source)) return
+    const nextQueue = [...st.queue]
+    const insertAt = Math.max(0, Math.min(nextQueue.length, index))
+    nextQueue.splice(insertAt, 0, track)
+    let nextIndex = st.queueIndex
+    if (st.queue.length === 0 || nextIndex < 0) {
+      nextIndex = insertAt
+    } else if (insertAt <= nextIndex) {
+      nextIndex = nextIndex + 1
+    }
+    set({ queue: nextQueue, queueIndex: nextIndex })
+    persistPlaybackSession(get(), true)
+  },
+
   retryCurrentTrack: async () => {
     const st = get()
     const track = st.currentTrack
@@ -3997,19 +4116,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setShowQueueDrawer: (open: boolean) => set({ showQueueDrawer: open }),
   setShowSettings: (open: boolean) => set({ showSettings: open }),
-  openSourceHub: (tab?: MusicSource) =>
+  openSourceHub: (tab?: LibrarySource) =>
     set((s) => ({
       showSourceHub: true,
-      sourceHubTab:
-        tab ??
-        (s.activeSource === 'all'
-          ? (s.settings.lastSource && s.settings.lastSource !== 'all' ? s.settings.lastSource : 'yandex')
-          : s.activeSource)
+      sourceHubTab: tab ?? s.activeSource,
+      trackMenu: null
     })),
   closeSourceHub: () => {
     set({ showSourceHub: false, authModalSource: null })
   },
-  setSourceHubTab: (tab: MusicSource) => set({ sourceHubTab: tab }),
+  setSourceHubTab: (tab: LibrarySource) => set({ sourceHubTab: tab }),
   setAuthModalSource: (source: OnlineSource | null) =>
     set(
       source

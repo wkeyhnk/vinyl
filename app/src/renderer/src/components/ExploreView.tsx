@@ -38,6 +38,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
   const loadMoreGuessYouLike = useAppStore((s) => s.loadMoreGuessYouLike)
   const startGuessYouLikeRadio = useAppStore((s) => s.startGuessYouLikeRadio)
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
@@ -239,6 +240,13 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
         key={`${t.source}-${t.id}-${idx}`}
         className={`explore-track-row ${isCurrent ? 'is-current' : ''}`}
         onClick={() => handlePlayRow(list, idx, options?.isGuessRadio)}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          openTrackMenu(t, e.clientX, e.clientY, () =>
+            handlePlayRow(list, idx, options?.isGuessRadio)
+          )
+        }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {

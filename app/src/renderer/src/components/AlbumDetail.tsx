@@ -47,6 +47,7 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const playTrackList = useAppStore((s) => s.playTrackList)
   const playTrackNext = useAppStore((s) => s.playTrackNext)
   const addTrackToQueue = useAppStore((s) => s.addTrackToQueue)
+  const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const startCrossAlbumHop = useAppStore((s) => s.startCrossAlbumHop)
   const crossAlbumHop = useAppStore((s) => s.crossAlbumHop)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
@@ -473,6 +474,13 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                     key={`${track.id}-${idx}`}
                     className={`track-row ${active ? 'playing' : ''}`}
                     onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      openTrackMenu(track, e.clientX, e.clientY, () =>
+                        void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                      )
+                    }}
                   >
                     <span
                       style={{

@@ -1,10 +1,10 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React from 'react'
-import { ChevronRight, Disc3 } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { ALL_ONLINE_SOURCES } from '../../../shared/types'
 import type { MusicSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
-import { SourceLogo } from './SourceLogo'
+import { SourceClusterLogo, SourceLogo } from './SourceLogo'
 
 export const SOURCE_META: Record<
   MusicSource,
@@ -92,23 +92,35 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
   const authStatuses = useAppStore((s) => s.authStatuses)
   const localFolders = useAppStore((s) => s.localFolders)
   const disabledSources = useAppStore((s) => s.settings.disabledSources ?? [])
+  const lastSource = useAppStore((s) => s.settings.lastSource)
   const openSourceHub = useAppStore((s) => s.openSourceHub)
 
   const isAll = activeSource === 'all'
   const disabledSet = new Set(disabledSources)
   const meta = isAll ? null : SOURCE_META[activeSource]
   const profile = isAll || activeSource === 'local' ? null : authStatuses[activeSource]?.profile
-  const connectedSources: MusicSource[] = [
-    ...ALL_ONLINE_SOURCES.filter(
-      (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSet.has(src)
-    ),
-    ...(localFolders.length > 0 && !disabledSet.has('local') ? (['local'] as MusicSource[]) : [])
-  ]
+  // "All sources" counts and shows connected online sources; the local folder
+  // library is a media collection, not a connected source/app.
+  const onlineSources: MusicSource[] = ALL_ONLINE_SOURCES.filter(
+    (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSet.has(src)
+  )
+  const hasLocalLibrary = localFolders.length > 0 && !disabledSet.has('local')
+  const preferredCluster = activeSource !== 'all' ? activeSource : lastSource
+  const orderedOnline =
+    preferredCluster && onlineSources.includes(preferredCluster as MusicSource)
+      ? [preferredCluster as MusicSource, ...onlineSources.filter((src) => src !== preferredCluster)]
+      : onlineSources
+  const clusterSources: MusicSource[] =
+    orderedOnline.length > 0
+      ? orderedOnline
+      : hasLocalLibrary
+        ? (['local'] as MusicSource[])
+        : []
   const connected = isAll
-    ? connectedSources.length > 0
+    ? orderedOnline.length > 0 || hasLocalLibrary
     : activeSource === 'local'
-      ? localFolders.length > 0
-      : Boolean(authStatuses[activeSource]?.loggedIn)
+      ? hasLocalLibrary
+      : Boolean(authStatuses[activeSource]?.loggedIn) && !disabledSet.has(activeSource)
   const allGlow = 'rgba(245, 196, 107, 0.28)'
   const allRing = 'rgba(245, 196, 107, 0.46)'
 
@@ -124,7 +136,7 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
       onClick={() => openSourceHub(isAll ? undefined : activeSource)}
       title={
         isAll
-          ? __tTpl("All connected sources ({0}) — Click to switch or manage accounts", [connectedSources.length])
+          ? __tTpl("All connected sources ({0}) — Click to switch or manage accounts", [orderedOnline.length])
           : __tTpl("Current audio source: {0}{1} — Click to switch or manage account", [meta?.label ?? '', profile?.nickname ? ` (${profile.nickname})` : ''])
       }
       aria-label={__t("Switching music platforms and account management")}
@@ -135,7 +147,7 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
             <img src={profile.avatarUrl} alt={profile.nickname} className="source-hub-avatar" />
           ) : isAll ? (
             <div className="source-hub-avatar source-hub-avatar-fallback source-hub-avatar-all">
-              <Disc3 size={18} strokeWidth={1.8} />
+              <SourceClusterLogo sources={clusterSources} />
             </div>
           ) : (
             <div className="source-hub-avatar source-hub-avatar-fallback">
@@ -151,9 +163,11 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
         <span className={`source-hub-pill-sub ${connected ? 'connected' : ''}`}>
           <i className="source-hub-led" />
           {isAll
-            ? connected
-              ? __tTpl("Connected: {0}", [connectedSources.length])
-              : __t("No sources connected")
+            ? orderedOnline.length > 0
+              ? __tTpl("Connected: {0}", [orderedOnline.length])
+              : hasLocalLibrary
+                ? __t("Local library")
+                : __t("No sources connected")
             : activeSource === 'local'
               ? localFolders.length > 0
                 ? __tTpl("{0} directory", [localFolders.length])

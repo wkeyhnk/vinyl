@@ -2,6 +2,7 @@ import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   Check,
+  ChevronRight,
   Copy,
   Disc3,
   ExternalLink,
@@ -18,11 +19,11 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { CustomSourceProtocol, DeviceLoginSession, MusicSource, OnlineSource } from '../../../shared/types'
+import type { CustomSourceProtocol, DeviceLoginSession, LibrarySource, MusicSource, OnlineSource } from '../../../shared/types'
 import { ALL_ONLINE_SOURCES } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { SOURCE_META } from './SourceSwitcherBar'
-import { SourceLogo } from './SourceLogo'
+import { SourceClusterLogo, SourceLogo } from './SourceLogo'
 
 const ORDERED_SOURCES: MusicSource[] = [
   'yandex',
@@ -35,6 +36,8 @@ const ORDERED_SOURCES: MusicSource[] = [
 ]
 
 const ANON_SOURCES: OnlineSource[] = ['youtube', 'soundcloud']
+
+const HUB_ORDER: LibrarySource[] = ['all', ...ORDERED_SOURCES]
 
 export const AuthModal: React.FC = () => {
   const showSourceHub = useAppStore((s) => s.showSourceHub)
@@ -61,6 +64,11 @@ export const AuthModal: React.FC = () => {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [yandexDevice, setYandexDevice] = useState<DeviceLoginSession | null>(null)
   const yandexPollRef = useRef('')
+  const [hubMounted, setHubMounted] = useState(showSourceHub)
+  const [hubVisible, setHubVisible] = useState(false)
+  const [panelDir, setPanelDir] = useState<'left' | 'right'>('right')
+  const prevPanelIdxRef = useRef(-1)
+  const panelRef = useRef<HTMLDivElement | null>(null)
 
   // Custom source form
   const [editingCustom, setEditingCustom] = useState(false)
@@ -72,6 +80,34 @@ export const AuthModal: React.FC = () => {
   const [customApiKey, setCustomApiKey] = useState('')
   const [customHeadersJson, setCustomHeadersJson] = useState('')
   const [customBusy, setCustomBusy] = useState(false)
+
+  useEffect(() => {
+    if (showSourceHub) {
+      setHubMounted(true)
+      let raf2 = 0
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setHubVisible(true))
+      })
+      return () => {
+        cancelAnimationFrame(raf1)
+        cancelAnimationFrame(raf2)
+      }
+    }
+    setHubVisible(false)
+    const timer = window.setTimeout(() => setHubMounted(false), 360)
+    return () => window.clearTimeout(timer)
+  }, [showSourceHub])
+
+  useEffect(() => {
+    if (!showSourceHub) return
+    const idx = Math.max(0, HUB_ORDER.indexOf(selectedSource))
+    const prev = prevPanelIdxRef.current
+    if (prev >= 0 && idx !== prev) {
+      setPanelDir(idx < prev ? 'left' : 'right')
+    }
+    prevPanelIdxRef.current = idx
+    if (panelRef.current) panelRef.current.scrollTop = 0
+  }, [selectedSource, showSourceHub])
 
   useEffect(() => {
     if (!showSourceHub || selectedSource !== 'custom') return
@@ -100,8 +136,19 @@ export const AuthModal: React.FC = () => {
     }
   }, [showSourceHub, selectedSource])
 
-  const meta = SOURCE_META[selectedSource]
-  const isOnline = selectedSource !== 'local'
+  const isAllSelected = selectedSource === 'all'
+  const meta = isAllSelected
+    ? {
+        label: __t("All sources"),
+        englishCode: 'ALL SOURCES',
+        badgeText: '',
+        badgeBg: '',
+        badgeColor: '',
+        glowColor: 'rgba(245, 196, 107, 0.26)',
+        ringColor: 'rgba(245, 196, 107, 0.46)'
+      }
+    : SOURCE_META[selectedSource as MusicSource]
+  const isOnline = selectedSource !== 'local' && selectedSource !== 'all'
   const onlineSource = isOnline ? (selectedSource as OnlineSource) : null
   const onlineAuth = onlineSource ? authStatuses[onlineSource] : null
   const isCustom = selectedSource === 'custom'
@@ -109,7 +156,7 @@ export const AuthModal: React.FC = () => {
   const isAnonymous = onlineAuth?.loginMethod === 'anonymous'
   const isLoggedIn = Boolean(onlineAuth?.loggedIn)
   const disabledSources = new Set<MusicSource>(settings.disabledSources ?? [])
-  const selectedSourceDisabled = disabledSources.has(selectedSource)
+  const selectedSourceDisabled = selectedSource !== 'all' && disabledSources.has(selectedSource as MusicSource)
 
   const selectSource = (src: MusicSource) => {
     setSourceHubTab(src)
@@ -291,45 +338,93 @@ export const AuthModal: React.FC = () => {
       Boolean(authStatuses[src]?.loggedIn) &&
       !disabledSources.has(src)
   ).length
-  const connectedTotal =
-    ALL_ONLINE_SOURCES.filter(
-      (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSources.has(src)
-    ).length + (localFolders.length > 0 && !disabledSources.has('local') ? 1 : 0)
+  // Connected "sources" are the online services; local folders are listed
+  // separately and never inflate the source count or the logo cluster.
+  const connectedSourceList: MusicSource[] = ALL_ONLINE_SOURCES.filter(
+    (src) => Boolean(authStatuses[src]?.loggedIn) && !disabledSources.has(src)
+  )
+  const connectedTotal = connectedSourceList.length
+  const hasLocalConnected = localFolders.length > 0 && !disabledSources.has('local')
+  const allSourcesRows: MusicSource[] = [
+    ...connectedSourceList,
+    ...(hasLocalConnected ? (['local'] as MusicSource[]) : [])
+  ]
+  const clusterPreferred = activeSource !== 'all' ? activeSource : settings.lastSource
+  const orderedOnline =
+    clusterPreferred && connectedSourceList.includes(clusterPreferred as MusicSource)
+      ? [
+          clusterPreferred as MusicSource,
+          ...connectedSourceList.filter((src) => src !== clusterPreferred)
+        ]
+      : connectedSourceList
+  const clusterSources: MusicSource[] =
+    orderedOnline.length > 0
+      ? orderedOnline
+      : hasLocalConnected
+        ? (['local'] as MusicSource[])
+        : []
 
-  if (!showSourceHub) return null
+  const handleSyncAll = async () => {
+    setSyncing(true)
+    try {
+      await refreshAuthStatuses()
+      if (activeSource !== 'all') await setActiveSource('all')
+      await Promise.all(allSourcesRows.map((src) => refreshSource(src)))
+      await refreshSource('all')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  if (!hubMounted) return null
+
+  const hubOpen = showSourceHub && hubVisible
 
   return (
-    <div className="modal-backdrop source-hub-backdrop" onClick={closeSourceHub}>
+    <div
+      className={`modal-backdrop source-hub-backdrop ${hubOpen ? 'is-visible' : ''} ${
+        !showSourceHub ? 'is-exiting' : ''
+      }`}
+      onClick={closeSourceHub}
+    >
       <div
-        className="source-hub-modal"
+        className={`source-hub-modal ${hubOpen ? 'is-visible' : ''}`}
         style={{ '--hub-glow': meta.glowColor, '--hub-ring': meta.ringColor } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
         <aside className="source-hub-sidebar">
           <div className="source-hub-sidebar-eyebrow">{__t("Audio sources")}</div>
 
-          {connectedTotal > 0 && (
-            <button
-              type="button"
-              className={`source-hub-nav-item source-hub-nav-all ${activeSource === 'all' ? 'selected' : ''}`}
-              onClick={() => {
-                closeSourceHub()
-                void setActiveSource('all')
-              }}
-            >
-              {activeSource === 'all' && (
-                <span className="source-hub-nav-accent" style={{ background: 'linear-gradient(135deg,#f5c46b,#8a6bff)' }} aria-hidden="true" />
-              )}
-              <span className="source-hub-nav-all-icon"><Disc3 size={17} /></span>
-              <div className="source-hub-nav-text">
-                <div className="source-hub-nav-title">{__t("All sources")}</div>
-                <div className="source-hub-nav-sub connected">
-                  <span className="source-hub-green-dot on" />
-                  <span>{__tTpl("{0} connected sources", [connectedTotal])}</span>
-                </div>
+          <button
+            type="button"
+            className={`source-hub-nav-item source-hub-nav-all ${selectedSource === 'all' ? 'selected' : ''}`}
+            onClick={() => {
+              setSourceHubTab('all')
+              setEditingCustom(false)
+              setFeedback(null)
+              if (activeSource !== 'all') void setActiveSource('all')
+            }}
+          >
+            {selectedSource === 'all' && (
+              <span className="source-hub-nav-accent" style={{ background: 'linear-gradient(135deg,#f5c46b,#8a6bff)' }} aria-hidden="true" />
+            )}
+            <span className="source-hub-nav-all-icon">
+              <SourceClusterLogo sources={clusterSources} />
+            </span>
+            <div className="source-hub-nav-text">
+              <div className="source-hub-nav-title">{__t("All sources")}</div>
+              <div className={`source-hub-nav-sub ${connectedTotal > 0 || hasLocalConnected ? 'connected' : ''}`}>
+                <span className={`source-hub-green-dot ${connectedTotal > 0 || hasLocalConnected ? 'on' : ''}`} />
+                <span>
+                  {connectedTotal > 0
+                    ? __tTpl("{0} connected sources", [connectedTotal])
+                    : hasLocalConnected
+                      ? __t("Local library")
+                      : __t("No sources connected")}
+                </span>
               </div>
-            </button>
-          )}
+            </div>
+          </button>
 
           {ORDERED_SOURCES.map((src) => {
             const itemMeta = SOURCE_META[src]
@@ -344,13 +439,9 @@ export const AuthModal: React.FC = () => {
                 ? localFolders.length > 0
                   ? __tTpl("{0} folders", [localFolders.length])
                   : __t("Folders not added")
-                : auth?.loggedIn
-                  ? auth.profile?.nickname || __t("Connected")
-                  : src === 'custom'
-                    ? __t("Not configured")
-                    : src === 'yandex'
-                      ? __t("Token required")
-                      : __t("Connecting…")
+                : connected
+                  ? auth?.profile?.nickname || __t("Connected")
+                  : __t("Source not connected")
             return (
               <button
                 key={src}
@@ -379,47 +470,136 @@ export const AuthModal: React.FC = () => {
           </div>
         </aside>
 
-        <div className="source-hub-panel">
+        <div className="source-hub-panel" ref={panelRef}>
           <div
             className="source-hub-panel-glow"
             style={{ background: `radial-gradient(ellipse 76% 68% at 92% 6%, ${meta.glowColor} 0%, transparent 70%)` }}
             aria-hidden="true"
           />
+          <div
+            key={selectedSource}
+            className={`source-hub-panel-body hub-from-${panelDir}`}
+          >
           <div className="source-hub-header">
             <div className="source-hub-header-title">
-              <SourceLogo source={selectedSource} className="source-hub-header-badge" />
+              {selectedSource === 'all' ? (
+                <span className="source-hub-header-badge source-hub-header-cluster">
+                  <SourceClusterLogo sources={clusterSources} />
+                </span>
+              ) : (
+                <SourceLogo source={selectedSource as MusicSource} className="source-hub-header-badge" />
+              )}
               <div>
                 <div className="source-hub-header-code">{meta.englishCode}</div>
                 <h3>
-                  {selectedSource === 'local'
-                    ? __t('Local library')
-                    : selectedSource === 'custom'
-                      ? __t('Custom source')
-                      : meta.label}
+                  {selectedSource === 'all'
+                    ? __t('All sources')
+                    : selectedSource === 'local'
+                      ? __t('Local library')
+                      : selectedSource === 'custom'
+                        ? __t('Custom source')
+                        : meta.label}
                 </h3>
               </div>
             </div>
             <div className="source-hub-header-actions">
-              <button
-                type="button"
-                className={`source-hub-toggle-btn ${selectedSourceDisabled ? 'is-disabled' : ''}`}
-                onClick={() => void setSourceEnabled(selectedSource, selectedSourceDisabled)}
-                title={
-                  selectedSourceDisabled
-                    ? __t("Enable source in the library and search")
-                    : __t("Disable source without signing out")
-                }
-              >
-                <Power size={13} />
-                <span>{selectedSourceDisabled ? __t("Enable source") : __t("Disable source")}</span>
-              </button>
+              {selectedSource !== 'all' && (
+                <button
+                  type="button"
+                  className={`source-hub-toggle-btn ${selectedSourceDisabled ? 'is-disabled' : ''}`}
+                  onClick={() =>
+                    void setSourceEnabled(selectedSource as MusicSource, selectedSourceDisabled)
+                  }
+                  title={
+                    selectedSourceDisabled
+                      ? __t("Enable source in the library and search")
+                      : __t("Disable source without signing out")
+                  }
+                >
+                  <Power size={13} />
+                  <span>{selectedSourceDisabled ? __t("Enable source") : __t("Disable source")}</span>
+                </button>
+              )}
               <button className="source-hub-close-btn" onClick={closeSourceHub} aria-label={__t("Close")}>
                 <X size={15} />
               </button>
             </div>
           </div>
 
-          {selectedSource === 'local' ? (
+          {selectedSource === 'all' ? (
+            <div className="source-hub-content source-hub-all-content">
+              <div className="source-hub-vinyl-stage source-hub-all-stage">
+                <div className="source-hub-vinyl-grooves" aria-hidden="true" />
+                <div className="source-hub-all-cluster">
+                  <SourceClusterLogo sources={clusterSources} />
+                </div>
+              </div>
+              <div className="source-hub-info">
+                <span className={`source-hub-status-chip ${connectedTotal > 0 || hasLocalConnected ? 'connected' : ''}`}>
+                  <i className="source-hub-led" />
+                  {connectedTotal > 0
+                    ? __tTpl("{0} connected sources", [connectedTotal])
+                    : hasLocalConnected
+                      ? __t("Local library")
+                      : __t("No sources connected")}
+                </span>
+                <div className="source-hub-nickname">{__t("All sources")}</div>
+                <div className="source-hub-submeta">
+                  {__t("Albums, tracks and search from every enabled source are merged into one library.")}
+                </div>
+                <div className="source-hub-all-list">
+                  {allSourcesRows.map((src) => {
+                    const itemMeta = SOURCE_META[src]
+                    const auth = src === 'local' ? null : authStatuses[src as OnlineSource]
+                    return (
+                      <button
+                        key={src}
+                        type="button"
+                        className="source-hub-all-row"
+                        onClick={() => {
+                          setSourceHubTab(src)
+                          setEditingCustom(false)
+                          setFeedback(null)
+                        }}
+                      >
+                        <SourceLogo source={src} className="source-hub-all-row-logo" />
+                        <span className="source-hub-all-row-text">
+                          <strong>{src === 'local' ? __t('Local library') : itemMeta.label}</strong>
+                          <em>
+                            {src === 'local'
+                              ? __tTpl("{0} folders", [localFolders.length])
+                              : auth?.profile?.nickname || __t("Connected")}
+                          </em>
+                        </span>
+                        <ChevronRight size={14} />
+                      </button>
+                    )
+                  })}
+                </div>
+                {connectedTotal === 0 && !hasLocalConnected && (
+                  <div className="source-hub-hint">
+                    {__t("Connect an online account or add a local folder to build the merged library.")}
+                  </div>
+                )}
+                <div className="source-hub-actions">
+                  <button
+                    className="source-hub-btn primary"
+                    onClick={() => {
+                      closeSourceHub()
+                      void setActiveSource('all')
+                    }}
+                  >
+                    <Disc3 size={14} />
+                    <span>{__t("Open all sources")}</span>
+                  </button>
+                  <button className="source-hub-btn" disabled={syncing} onClick={() => void handleSyncAll()}>
+                    <RefreshCw size={14} className={syncing ? 'dock-mini-cover spinning' : ''} />
+                    <span>{syncing ? __t("Refreshing…") : __t("Refresh")}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : selectedSource === 'local' ? (
             <div className="source-hub-content">
               <div className="source-hub-vinyl-stage">
                 <div className="source-hub-vinyl-grooves" aria-hidden="true" />
@@ -427,7 +607,7 @@ export const AuthModal: React.FC = () => {
                   <div className="source-hub-profile-avatar source-hub-profile-avatar-fallback">
                     <HardDrive size={34} strokeWidth={1.5} />
                   </div>
-                  <SourceLogo source={selectedSource} className="source-hub-profile-badge" />
+                  <SourceLogo source={selectedSource as MusicSource} className="source-hub-profile-badge" />
                 </div>
               </div>
               <div className="source-hub-info">
@@ -586,7 +766,7 @@ export const AuthModal: React.FC = () => {
                       {isCustom ? <Server size={34} /> : <Disc3 size={36} />}
                     </div>
                   )}
-                  <SourceLogo source={selectedSource} className="source-hub-profile-badge" />
+                  <SourceLogo source={selectedSource as MusicSource} className="source-hub-profile-badge" />
                 </div>
               </div>
               <div className="source-hub-info">
@@ -782,6 +962,7 @@ export const AuthModal: React.FC = () => {
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>
