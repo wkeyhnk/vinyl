@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchSyncedPublicLyrics, sanitizeSyncedLines } from '../src/main/providers/sharedLyrics'
+import {
+  MIN_MATCH_SCORE,
+  buildQueryPlan,
+  evaluateMatch,
+  fetchSyncedPublicLyrics,
+  queryPairs,
+  sanitizeSyncedLines,
+  scoreMatch
+} from '../src/main/providers/sharedLyrics'
 import type { Track } from '../src/shared/types'
 
 const track: Track = {
@@ -153,5 +161,186 @@ describe('credit line cleanup', () => {
       'True love',
       "Shouldn't be this complicated"
     ])
+  })
+})
+
+describe('synced lyrics matching quality', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects an exact-title candidate by a different artist', async () => {
+    const plan = buildQueryPlan(track)
+    const evaluation = evaluateMatch(plan, track, 'I Am A God', 'Drake', 236, 'Yeezus')
+    expect(evaluation.accepted).toBe(false)
+    expect(evaluation.rejectReason).toBe('artist')
+    expect(scoreMatch(plan, track, 'I Am A God', 'Drake', 236, 'Yeezus')).toBeLessThan(MIN_MATCH_SCORE)
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('lrclib.net/api/get')) {
+        return res({
+          trackName: 'I Am A God',
+          artistName: 'Drake',
+          duration: 236,
+          albumName: 'Yeezus',
+          syncedLyrics: '[00:10.00]Wrong artist line\n'
+        })
+      }
+      return res({}, false, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchSyncedPublicLyrics(track, 500)
+    expect(result.lines).toHaveLength(0)
+  })
+
+  it('waits for both providers and prefers slow exact LRCLIB over a fast weak NetEase hit', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('lrclib.net/api/get')) {
+        await new Promise((resolve) => setTimeout(resolve, 80))
+        return res({
+          trackName: 'I Am A God',
+          artistName: 'Kanye West',
+          duration: 236,
+          albumName: 'Yeezus',
+          syncedLyrics: '[00:10.00]Exact LRCLIB line\n'
+        })
+      }
+      if (url.includes('cloudsearch/pc')) {
+        return res({
+          result: {
+            songs: [
+              {
+                id: 991,
+                name: 'I Am A God Live',
+                ar: [{ name: 'Kanye West' }],
+                dt: 236000,
+                al: { name: 'Yeezus' }
+              }
+            ]
+          }
+        })
+      }
+      if (url.includes('/api/song/lyric')) {
+        return res({ lrc: { lyric: '[00:10.00]Weak NetEase line\n' } })
+      }
+      return res({}, false, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const start = Date.now()
+    const result = await fetchSyncedPublicLyrics(track, 600)
+    expect(Date.now() - start).toBeGreaterThanOrEqual(70)
+    expect(result.lines.map((l) => l.text)).toEqual(['Exact LRCLIB line'])
+    expect(result.source).toBe('online')
+  })
+
+  it('handles symbol-only artists like ¥$ with aliases and without auto-passing unrelated artists', async () => {
+    const vulturesTrack: Track = {
+      id: 'carnival',
+      source: 'youtube',
+      title: 'Carnival',
+      artist: '¥$',
+      albumId: 'v1',
+      albumTitle: 'VULTURES 1',
+      duration: 259
+    }
+    const plan = buildQueryPlan(vulturesTrack)
+    expect(evaluateMatch(plan, vulturesTrack, 'Carnival', '¥$', 259, 'VULTURES 1').accepted).toBe(true)
+    expect(evaluateMatch(plan, vulturesTrack, 'Carnival', 'Ye & Ty Dolla $ign', 259, 'VULTURES 1').accepted).toBe(true)
+    expect(evaluateMatch(plan, vulturesTrack, 'Carnival', 'Kanye West', 259, 'VULTURES 1').accepted).toBe(true)
+    expect(evaluateMatch(plan, vulturesTrack, 'Carnival', 'Metro Boomin', 259, 'VULTURES 1').accepted).toBe(false)
+    expect(evaluateMatch(plan, vulturesTrack, 'Carnival', 'Unknown Artist', 259, 'VULTURES 1').accepted).toBe(false)
+
+    // LRCLIB only knows the song under the alias Kanye West.
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/get') {
+        const artistName = url.searchParams.get('artist_name') || ''
+        if (artistName === 'Kanye West') {
+          return res({
+            trackName: 'Carnival',
+            artistName: 'Kanye West',
+            duration: 259,
+            albumName: 'VULTURES 1',
+            syncedLyrics: '[00:10.00]Alias match line\n'
+          })
+        }
+      }
+      return res({}, false, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchSyncedPublicLyrics(vulturesTrack, 500)
+    expect(result.lines.map((l) => l.text)).toEqual(['Alias match line'])
+  })
+
+  it('requires duration confidence when both durations are known', async () => {
+    const plan = buildQueryPlan(track)
+    const mismatch = evaluateMatch(plan, track, 'I Am A God', 'Kanye West', 210, 'Yeezus')
+    expect(mismatch.accepted).toBe(false)
+    expect(mismatch.rejectReason).toBe('duration')
+    expect(scoreMatch(plan, track, 'I Am A God', 'Kanye West', 210, 'Yeezus')).toBeLessThan(MIN_MATCH_SCORE)
+    // Unknown candidate duration still allows an otherwise exact match.
+    expect(evaluateMatch(plan, track, 'I Am A God', 'Kanye West', 0, 'Yeezus').accepted).toBe(true)
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('lrclib.net/api/get')) {
+        return res({
+          trackName: 'I Am A God',
+          artistName: 'Kanye West',
+          duration: 210,
+          albumName: 'Yeezus',
+          syncedLyrics: '[00:10.00]Duration mismatch line\n'
+        })
+      }
+      return res({}, false, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchSyncedPublicLyrics(track, 500)
+    expect(result.lines).toHaveLength(0)
+  })
+
+  it('normalizes (ft. ...) titles and SoundCloud artist-title queries', () => {
+    const ftTrack: Track = {
+      id: 'ft',
+      source: 'soundcloud',
+      title: 'Song (ft. Guest)',
+      artist: 'Main Artist',
+      albumId: 'sc',
+      albumTitle: 'SoundCloud',
+      duration: 200
+    }
+    const ftPlan = buildQueryPlan(ftTrack)
+    expect(ftPlan.title).toBe('Song')
+    expect(ftPlan.titles).toEqual(['Song'])
+    expect(ftPlan.artists).toEqual(expect.arrayContaining(['Main Artist', 'Guest']))
+
+    const scTrack: Track = {
+      id: 'sc',
+      source: 'soundcloud',
+      title: 'Artist A & Artist B - Collab Song (feat. Guest)',
+      artist: 'Artist B',
+      albumId: 'sc',
+      albumTitle: 'SoundCloud',
+      duration: 180
+    }
+    const scPlan = buildQueryPlan(scTrack)
+    expect(scPlan.title).toBe('Collab Song')
+    expect(scPlan.artists).toEqual(expect.arrayContaining(['Artist A', 'Artist B', 'Guest']))
+    const pairs = queryPairs(scPlan)
+    expect(pairs.some((p) => p.title === 'Collab Song' && p.artist === 'Artist A')).toBe(true)
+    expect(pairs.some((p) => p.title === 'Collab Song' && p.artist === 'Artist B')).toBe(true)
+  })
+
+  it('keeps a real lyric line that shares a timestamp with credits', () => {
+    const cleaned = sanitizeSyncedLines([
+      { time: 0, text: 'Song Title' },
+      { time: 0, text: 'Producers: Someone' },
+      { time: 0.3, text: 'A/B/C/D' },
+      { time: 0.3, text: 'Producers: Someone' },
+      { time: 5, text: 'Real line' }
+    ])
+    expect(cleaned.map((l) => l.text)).toEqual(['Song Title', 'Real line'])
   })
 })

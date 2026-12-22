@@ -69,6 +69,8 @@ export const SearchOverlay: React.FC = () => {
   const openPlaylist = useAppStore((s) => s.openPlaylist)
   const openArtist = useAppStore((s) => s.openArtist)
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const togglePlayPause = useAppStore((s) => s.togglePlayPause)
+  const currentTrack = useAppStore((s) => s.currentTrack)
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const goBack = useAppStore((s) => s.goBack)
   const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
@@ -84,22 +86,6 @@ export const SearchOverlay: React.FC = () => {
   useEffect(() => {
     inputRef.current?.focus({ preventScroll: true })
   }, [activeSource])
-
-  // Keyboard Tab shortcut to smoothly cycle between Tracks & Albums (only while Search is top-most)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (useAppStore.getState().activeView !== 'search') return
-      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
-        e.preventDefault()
-        setTab((cur) => {
-          const idx = SEARCH_TABS.findIndex((t) => t.id === cur)
-          return SEARCH_TABS[(idx + 1) % SEARCH_TABS.length].id
-        })
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -147,11 +133,7 @@ export const SearchOverlay: React.FC = () => {
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={
-              activeSource === 'all'
-                ? __t("Search tracks and albums across all connected sources...")
-                : __tTpl("Explore singles and vinyl albums on {0}...", [spaceLabel])
-            }
+            placeholder={__t("Search tracks and albums across all connected sources...")}
             className="vsearch-input"
             aria-label={__t("Search keywords")}
           />
@@ -161,6 +143,7 @@ export const SearchOverlay: React.FC = () => {
               className="vsearch-clear-btn"
               onClick={() => {
                 setInput('')
+                void runSearch('')
                 inputRef.current?.focus()
               }}
               title={__t("Clear input")}
@@ -209,7 +192,7 @@ export const SearchOverlay: React.FC = () => {
               )
             })}
           </div>
-          <span className="vsearch-tab-hint">{__t("Press the Tab key to switch categories")}</span>
+          <span className="vsearch-tab-hint">{__t("Search runs across all connected sources")}</span>
         </div>
 
         {/* 3-Pane Smooth Sliding Results Stage */}
@@ -240,6 +223,11 @@ export const SearchOverlay: React.FC = () => {
             </div>
           ) : (
             <div className="vsearch-panes-viewport">
+              {failedLabels.length > 0 && (
+                <div className="vsearch-partial-note">
+                  {__t("Some sources did not respond:")} {failedLabels.join(', ')}
+                </div>
+              )}
               <div
                 className="vsearch-panes-track"
                 style={{ transform: `translate3d(-${tabIndex * 25}%, 0, 0)` }}
@@ -250,35 +238,38 @@ export const SearchOverlay: React.FC = () => {
                     <div className="vsearch-empty-pane">{__t("No related singles found")}</div>
                   ) : (
                     <>
-                    {activeSource === 'all' && failedLabels.length > 0 && (
-                      <div className="vsearch-partial-note">
-                        {__t("Some sources did not respond:")} {failedLabels.join(', ')}
-                      </div>
-                    )}
                     <div className="vsearch-track-list">
                       {tracks.map((track, idx) => {
                         const trackArtists = getTrackArtists(track)
                         const availability = track.availability?.length
                           ? track.availability
                           : [{ source: track.source, track }]
+                        const isCur =
+                          currentTrack?.id === track.id && currentTrack?.source === track.source
+                        const playOrToggle = () => {
+                          if (isCur) void togglePlayPause()
+                          else void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                        }
                         return (
                           <div
                             key={`${track.id}-${idx}`}
                             role="button"
                             tabIndex={0}
                             className="vsearch-track-row"
-                            onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                            onClick={playOrToggle}
                             onContextMenu={(e) => {
                               e.preventDefault()
                               e.stopPropagation()
-                              openTrackMenu(track, e.clientX, e.clientY, () =>
-                                void playTrackList(tracks, idx, detailAutoOpenPlayer)
-                              )
+                              openTrackMenu(track, e.clientX, e.clientY, playOrToggle)
                             }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault()
-                                void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                                playOrToggle()
+                              } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                                e.preventDefault()
+                                const rect = e.currentTarget.getBoundingClientRect()
+                                openTrackMenu(track, rect.left + 32, rect.bottom - 8, playOrToggle)
                               }
                             }}
                           >
@@ -412,6 +403,9 @@ export const SearchOverlay: React.FC = () => {
                                 )}
                               </span>
                               {album.year ? <span>· {album.year}</span> : null}
+                              <span className="vsearch-album-source" title={SOURCE_LABELS[album.source]}>
+                                <SourceLogo source={album.source} className="vsearch-source-logo" />
+                              </span>
                             </div>
                           </div>
                         )

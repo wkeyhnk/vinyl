@@ -142,4 +142,28 @@ describe('VinylDatabase (sql.js)', () => {
     reopenedAgain.close()
     reopened.close()
   })
+
+
+  it('stores playlist description/cover and edits local playlists', async () => {
+    const dbPath = makeTempDbPath()
+    const db = new VinylDatabase(dbPath)
+    await db.init()
+    db.createVinylPlaylist('vinyl-pl-cover', 'My playlist')
+    const withDesc = db.setVinylPlaylistDescription('vinyl-pl-cover', '  My favourite songs  ')
+    expect(withDesc?.description).toBe('My favourite songs')
+    const withCover = db.setVinylPlaylistCover('vinyl-pl-cover', 'vinyl-pl-cover.png')
+    expect(withCover?.coverUrl).toContain('playlist-cover/vinyl-pl-cover.png')
+    expect(withCover?.extra?.customCover).toBe('1')
+    db.setVinylPlaylistCover('vinyl-pl-cover', null)
+    expect(db.getVinylPlaylist('vinyl-pl-cover')?.coverUrl).toBeUndefined()
+
+    db.createLocalPlaylist('local-pl-1', 'Local list')
+    db.addTrackToLocalPlaylist('local-pl-1', 't1')
+    db.addTrackToLocalPlaylist('local-pl-1', 't2')
+    expect(db.renameLocalPlaylist('local-pl-1', 'Renamed')).toBe(true)
+    db.removeTrackFromLocalPlaylist('local-pl-1', 't1')
+    expect(db.getLocalPlaylists()[0].trackIds).toEqual(['t2'])
+    expect(db.moveTrackInLocalPlaylist('local-pl-1', 0, 0)).toBe(true)
+    db.close()
+  })
 })

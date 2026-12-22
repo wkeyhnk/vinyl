@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types'
 import { BrowserWindow, session } from 'electron'
 import { streamProxy } from '../protocol/streamProxy'
+import { applyCurrentProxyToSession } from '../networkProxy'
 import { buildExploreFeed, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
@@ -296,6 +297,7 @@ export class VkMusicProvider implements OnlineMusicProvider {
 
   private async runWebLogin(): Promise<AuthStatus> {
     const ses = session.fromPartition(VK_LOGIN_PARTITION)
+    await applyCurrentProxyToSession(ses).catch(() => {})
     await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {})
     const parent = this.ctx.getMainWindow()
     const win = new BrowserWindow({
@@ -496,7 +498,7 @@ export class VkMusicProvider implements OnlineMusicProvider {
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
-    const tracks = await this.loadOwnTracks(true)
+    const tracks = await this.loadOwnTracks(false)
     return shelfFromTracks('vk', tracks)
   }
 
@@ -582,7 +584,7 @@ export class VkMusicProvider implements OnlineMusicProvider {
         notice: 'Не удалось декодировать ссылку VK Music'
       }
     }
-    const proxyUrl = streamProxy.register(direct, { 'User-Agent': VK_MOBILE_UA, Referer: 'https://vk.com/' }, 'audio/mpeg', `audio::vk::${track.id}`)
+    const proxyUrl = streamProxy.register(direct, { 'User-Agent': VK_MOBILE_UA, Referer: 'https://vk.com/' }, 'audio/mpeg', `audio-v2::vk::${track.id}`)
     return {
       url: proxyUrl,
       actualQuality: 'high',

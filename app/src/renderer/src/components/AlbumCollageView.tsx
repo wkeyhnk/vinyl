@@ -21,7 +21,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react'
-import { findActiveLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
+import { findActiveLyricIndex, findPreviousLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
 import type { Album, LyricLine, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -379,7 +379,7 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
     const lastFocusIdxRef = useRef(-1)
 
     const activeIdx = useMemo(() => findActiveLyricIndex(lyrics, smoothTime), [lyrics, smoothTime])
-    const focusIdx = activeIdx >= 0 ? activeIdx : 0
+    const focusIdx = activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lyrics, smoothTime))
 
     const tokenizedLines = useMemo(
       () => lyrics.map((line) => buildKaraokeTokens(line.text)),
@@ -515,7 +515,8 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
     const playNext = useAppStore((s) => s.playNext)
     const playPrev = useAppStore((s) => s.playPrev)
     const seekTo = useAppStore((s) => s.seekTo)
-    const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
+    const toggleShuffle = useAppStore((s) => s.toggleShuffle)
+    const cycleRepeatMode = useAppStore((s) => s.cycleRepeatMode)
     const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
     const favoriteKeys = useAppStore((s) => s.favoriteKeys)
     const isCurrentFavorite = Boolean(
@@ -748,7 +749,7 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
 
           <div className="collage-spotlight-bottom">
             <div className="collage-spotlight-controls">
-              <button className="collage-ctrl-btn" onClick={() => void playPrev()} title={__t("Previous song")}>
+              <button className="collage-ctrl-btn" disabled={!currentTrack} onClick={() => void playPrev()} title={__t("Previous song")}>
                 <SkipBack size={14} />
               </button>
               <button
@@ -757,7 +758,7 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
                   if (currentTrack) void togglePlayPause()
                   else void openAlbum(spotlightAlbum)
                 }}
-                title={isPlaying ? __t("pause") : __t("play")}
+                title={currentTrack ? (isPlaying ? __t("Pause") : __t("Play")) : __t("Open album")}
               >
                 {isPlaying ? (
                   <Pause size={15} fill="currentColor" />
@@ -765,21 +766,24 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
                   <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
                 )}
               </button>
-              <button className="collage-ctrl-btn" onClick={() => void playNext()} title={__t("next song")}>
+              <button className="collage-ctrl-btn" disabled={!currentTrack} onClick={() => void playNext()} title={__t("next song")}>
                 <SkipForward size={14} />
               </button>
               <button
-                className={`collage-ctrl-btn ${shuffle || repeatMode !== 'off' ? 'active' : ''}`}
-                onClick={cyclePlaybackMode}
-                title={modeTitle}
+                className={`collage-ctrl-btn ${shuffle ? 'active' : ''}`}
+                onClick={toggleShuffle}
+                title={shuffle ? __t("Shuffle is on") : __t("Shuffle")}
+                aria-label={__t("Shuffle")}
               >
-                {shuffle ? (
-                  <Shuffle size={13} />
-                ) : repeatMode === 'one' ? (
-                  <Repeat1 size={13} />
-                ) : (
-                  <Repeat size={13} />
-                )}
+                <Shuffle size={13} />
+              </button>
+              <button
+                className={`collage-ctrl-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+                onClick={cycleRepeatMode}
+                title={repeatMode === 'one' ? __t("Repeat one track") : repeatMode === 'all' ? __t("Repeat all") : __t("Repeat")}
+                aria-label={__t("Repeat")}
+              >
+                {repeatMode === 'one' ? <Repeat1 size={13} /> : <Repeat size={13} />}
               </button>
             </div>
 

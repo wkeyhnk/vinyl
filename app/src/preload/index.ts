@@ -228,6 +228,12 @@ const vinylAPI = {
     ipcRenderer.invoke('vinyl:renamePlaylist', playlistId, title),
   deleteVinylPlaylist: (playlistId: string): Promise<PlaylistMutationResult> =>
     ipcRenderer.invoke('vinyl:deletePlaylist', playlistId),
+  setVinylPlaylistCover: (playlistId: string): Promise<Playlist | null> =>
+    ipcRenderer.invoke('vinyl:setCover', playlistId),
+  removeVinylPlaylistCover: (playlistId: string): Promise<Playlist | null> =>
+    ipcRenderer.invoke('vinyl:removeCover', playlistId),
+  setVinylPlaylistDescription: (playlistId: string, description: string): Promise<Playlist | null> =>
+    ipcRenderer.invoke('vinyl:setDescription', playlistId, description),
   removeTrackFromPlaylist: (playlist: Playlist, track: Track): Promise<PlaylistMutationResult> =>
     ipcRenderer.invoke('library:removeTrackFromPlaylist', playlist, track),
   moveTrackInPlaylist: (
@@ -300,6 +306,8 @@ const vinylAPI = {
     ipcRenderer.invoke('settings:save', partial),
   getCacheStats: (): Promise<CacheStats> => ipcRenderer.invoke('cache:stats'),
   clearCache: (): Promise<CacheStats> => ipcRenderer.invoke('cache:clear'),
+  clearAudioCache: (): Promise<CacheStats> => ipcRenderer.invoke('cache:clearAudio'),
+  clearMetadataCache: (): Promise<CacheStats> => ipcRenderer.invoke('cache:clearMetadata'),
 
   // Mini widget & Desktop lyrics sync
   syncPlayerSnapshot: (snapshot: PlayerSnapshot): void =>

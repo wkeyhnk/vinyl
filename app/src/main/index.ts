@@ -61,7 +61,10 @@ app.on('second-instance', () => {
   windowManager?.showMainWindow()
 })
 
-app.whenReady().then(async () => {
+app
+  .whenReady()
+  .then(async () => {
+  if (!gotLock) return
   // Initialize CastLabs Widevine CDM component (cached after first launch; bounded wait so offline startup never stalls)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const comps = (electron as any).components
@@ -103,7 +106,19 @@ app.whenReady().then(async () => {
   registry.local.initWatchers()
   // Keep the local library in sync with files added/changed while the app was closed.
   void registry.local.rescanAllFolders().catch(() => {})
-})
+  })
+  .catch((err) => {
+    console.error('[vinyl/startup] failed to initialize', err)
+    try {
+      electron.dialog.showErrorBox(
+        'Vinyl',
+        `Не удалось запустить приложение.\n${err instanceof Error ? err.message : String(err)}`
+      )
+    } catch {
+      // ignore dialog failure
+    }
+    app.quit()
+  })
 
 app.on('before-quit', () => {
   windowManager?.setQuitting(true)

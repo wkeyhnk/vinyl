@@ -74,6 +74,30 @@ export class CustomSourceProvider implements OnlineMusicProvider {
     }
   }
 
+  private activeConfig(): CustomSourceConfig | null {
+    const cfg = this.getConfig()
+    if (!cfg || !this.ctx.vault.get('custom')) return null
+    return cfg
+  }
+
+  private resolveUrl(cfg: CustomSourceConfig, value?: string): string | undefined {
+    const clean = String(value ?? '').trim()
+    if (!clean) return undefined
+    try {
+      return new URL(clean, cfg.baseUrl.endsWith('/') ? cfg.baseUrl : `${cfg.baseUrl}/`).toString()
+    } catch {
+      return clean
+    }
+  }
+
+  private sameOrigin(cfg: CustomSourceConfig, value: string): boolean {
+    try {
+      return new URL(cfg.baseUrl).origin === new URL(value).origin
+    } catch {
+      return false
+    }
+  }
+
   private buildSubsonicUrl(cfg: CustomSourceConfig, endpoint: string, extra: Record<string, string> = {}): string {
     const salt = randomBytes(4).toString('hex')
     const token = md5Hex(`${cfg.password ?? ''}${salt}`)
@@ -131,27 +155,36 @@ export class CustomSourceProvider implements OnlineMusicProvider {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private mapCustomJsonTrack(raw: any): Track {
+  private mapCustomJsonTrack(cfg: CustomSourceConfig, raw: any): Track {
     const id = String(raw?.id ?? raw?.songId ?? raw?.mid ?? Math.random())
-    return {
-      id,
-      source: 'custom',
-      title: String(raw?.title ?? raw?.name ?? tm('Unknown track')),
-      artist: String(raw?.artist ?? raw?.singer ?? tm('Unknown artist')),
-      albumId: String(raw?.albumId ?? raw?.album_id ?? `cs-al-${id}`),
-      albumTitle: String(raw?.albumTitle ?? raw?.album ?? 'Unknown album'),
-      duration: Number(raw?.duration ?? 0),
-      coverUrl: typeof raw?.coverUrl === 'string'
+    const coverRaw =
+      typeof raw?.coverUrl === 'string'
         ? raw.coverUrl
         : typeof raw?.cover === 'string'
           ? raw.cover
           : typeof raw?.pic === 'string'
             ? raw.pic
-            : undefined,
+            : undefined
+    const albumId = String(raw?.albumId ?? raw?.album_id ?? `cs-al-${id}`)
+    const trackNoRaw = raw?.trackNo ?? raw?.track_number ?? raw?.track
+    return {
+      id,
+      source: 'custom',
+      title: String(raw?.title ?? raw?.name ?? tm('Unknown track')),
+      artist: String(
+        raw?.artist ?? raw?.singer ?? raw?.artists?.map?.((a: any) => a?.name)?.join(', ') ?? tm('Unknown artist')
+      ),
+      albumId,
+      albumTitle: String(raw?.albumTitle ?? raw?.album ?? raw?.album_name ?? 'Unknown album'),
+      trackNo: trackNoRaw ? Number(trackNoRaw) : undefined,
+      year: raw?.year ? Number(raw.year) : undefined,
+      genre: raw?.genre ? String(raw.genre) : undefined,
+      duration: Number(raw?.duration ?? 0),
+      coverUrl: this.resolveUrl(cfg, coverRaw),
       liked: Boolean(raw?.liked),
       extra: {
-        streamUrl: String(raw?.streamUrl ?? raw?.url ?? raw?.audioUrl ?? ''),
-        lyricUrl: String(raw?.lyricUrl ?? '')
+        streamUrl: this.resolveUrl(cfg, raw?.streamUrl ?? raw?.url ?? raw?.audioUrl) ?? '',
+        lyricUrl: this.resolveUrl(cfg, raw?.lyricUrl) ?? ''
       }
     }
   }
@@ -186,14 +219,39 @@ export class CustomSourceProvider implements OnlineMusicProvider {
           }
         }
       } else {
-        const res = await fetch(normalized.baseUrl, {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 12000)
+        const res = await fetch(`${normalized.baseUrl}/albums`, {
           method: 'GET',
-          headers: this.getCustomJsonHeaders(normalized)
-        }).catch(() => null)
+          headers: this.getCustomJsonHeaders(normalized),
+          signal: controller.signal
+        }).catch(() => null).finally(() => clearTimeout(timer))
         if (!res) {
           return {
             ok: false,
             message: tm('Unable to connect to target server, please check address and network connectivity'),
+            status: { source: 'custom', loggedIn: false }
+          }
+        }
+        if (!res.ok) {
+          return {
+            ok: false,
+            message: `${tm('Server returned an error while checking /albums')} (HTTP ${res.status})`,
+            status: { source: 'custom', loggedIn: false }
+          }
+        }
+        const json = await res.json().catch(() => null)
+        const validShape =
+          Array.isArray(json) ||
+          (json &&
+            typeof json === 'object' &&
+            (Array.isArray((json as any).albums) ||
+              Array.isArray((json as any).data) ||
+              Array.isArray((json as any).playlists)))
+        if (!validShape) {
+          return {
+            ok: false,
+            message: tm('Server responded, but /albums did not return a JSON list of albums'),
             status: { source: 'custom', loggedIn: false }
           }
         }
@@ -266,11 +324,12 @@ export class CustomSourceProvider implements OnlineMusicProvider {
 
   async logout(): Promise<void> {
     this.ctx.vault.delete('custom')
+    this.ctx.db.saveSettings({ customSourceConfig: undefined })
     this.ctx.emitLibraryChanged('custom')
   }
 
   async getPlaylists(): Promise<Playlist[]> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
     if (!cfg) return []
     try {
       if (cfg.protocol === 'subsonic') {
@@ -335,14 +394,14 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       const json = (await res.json().catch(() => null)) as any
       const list = Array.isArray(json) ? json : json?.tracks ?? json?.data ?? []
       if (!Array.isArray(list)) return []
-      return list.map((raw) => this.mapCustomJsonTrack(raw))
+      return list.map((raw) => this.mapCustomJsonTrack(cfg, raw))
     } catch {
       return []
     }
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
     if (!cfg) {
       return {
         source: 'custom',
@@ -419,7 +478,7 @@ export class CustomSourceProvider implements OnlineMusicProvider {
   }
 
   async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
     if (!cfg) return hintAlbum ?? null
     try {
       if (cfg.protocol === 'subsonic') {
@@ -453,7 +512,7 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       const json = (await res.json().catch(() => null)) as any
       const rawTracks = Array.isArray(json?.tracks) ? json.tracks : Array.isArray(json) ? json : []
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const tracks = rawTracks.map((r: any) => this.mapCustomJsonTrack(r))
+      const tracks = rawTracks.map((r: any) => this.mapCustomJsonTrack(cfg, r))
       return {
         id: albumId,
         source: 'custom',
@@ -471,7 +530,7 @@ export class CustomSourceProvider implements OnlineMusicProvider {
   }
 
   async search(keyword: string): Promise<SearchResult> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
     const q = keyword.trim()
     if (!cfg || !q) return { source: 'custom', keyword: q, tracks: [], albums: [], artists: [] }
     try {
@@ -529,16 +588,46 @@ export class CustomSourceProvider implements OnlineMusicProvider {
           : Array.isArray(json)
             ? json
             : []
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const tracks: Track[] = rawTracks.map((r: any) => this.mapCustomJsonTrack(r))
-      return { source: 'custom', keyword: q, tracks, albums: [], artists: [] }
+      const tracks: Track[] = rawTracks.map((r: any) => this.mapCustomJsonTrack(cfg, r))
+      const rawAlbums = Array.isArray(json?.albums) ? json.albums : []
+      const albums: Album[] = rawAlbums.map((al: any): Album => ({
+        id: String(al?.id ?? ''),
+        source: 'custom',
+        title: String(al?.title ?? al?.name ?? tm('Unknown album')),
+        artist: String(al?.artist ?? al?.singer ?? tm('Unknown artist')),
+        coverUrl: this.resolveUrl(cfg, al?.coverUrl ?? al?.cover ?? al?.pic),
+        year: al?.year ? Number(al.year) : undefined,
+        trackCount: Number(al?.trackCount ?? al?.songCount ?? 0),
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        tracklistComplete: al?.tracklistComplete !== false
+      })).filter((al: Album) => al.id)
+      const rawArtists = Array.isArray(json?.artists) ? json.artists : []
+      const artists: ArtistSummary[] = rawArtists.map((ar: any): ArtistSummary => ({
+        id: String(ar?.id ?? ar?.name ?? ''),
+        source: 'custom',
+        name: String(ar?.name ?? ar?.title ?? ''),
+        avatarUrl: this.resolveUrl(cfg, ar?.avatarUrl ?? ar?.avatar ?? ar?.pic),
+        albumCount: ar?.albumCount ? Number(ar.albumCount) : undefined
+      })).filter((ar: ArtistSummary) => ar.name)
+      const rawPlaylists = Array.isArray(json?.playlists) ? json.playlists : []
+      const playlists: Playlist[] = rawPlaylists.map((pl: any): Playlist => ({
+        id: String(pl?.id ?? ''),
+        source: 'custom',
+        title: String(pl?.title ?? pl?.name ?? ''),
+        creator: String(pl?.creator ?? pl?.owner ?? cfg.name),
+        coverUrl: this.resolveUrl(cfg, pl?.coverUrl ?? pl?.cover ?? pl?.pic),
+        trackCount: Number(pl?.trackCount ?? 0),
+        canEdit: false
+      })).filter((pl: Playlist) => pl.id && pl.title)
+      return { source: 'custom', keyword: q, tracks, albums, artists, playlists }
     } catch {
       return { source: 'custom', keyword: q, tracks: [], albums: [], artists: [] }
     }
   }
 
   async resolveStreamUrl(track: Track, requestedQuality: AudioQuality): Promise<StreamResolution> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
     if (!cfg) {
       return {
         url: '',
@@ -551,7 +640,7 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       const streamUrl = this.buildSubsonicUrl(cfg, 'stream', { id: track.id })
       const suffix = track.extra?.suffix || 'flac'
       const mime = extToAudioMime(suffix)
-      const proxyUrl = streamProxy.register(streamUrl, {}, mime, `audio::custom::${track.id}`)
+      const proxyUrl = streamProxy.register(streamUrl, {}, mime, `audio-v2::custom::${track.id}`)
       return {
         url: proxyUrl,
         actualQuality: suffix === 'flac' ? 'lossless' : 'high',
@@ -581,11 +670,12 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       }
     }
     if (directUrl) {
+      directUrl = this.resolveUrl(cfg, directUrl) ?? directUrl
       const proxyUrl = streamProxy.register(
         directUrl,
-        this.getCustomJsonHeaders(cfg),
+        this.sameOrigin(cfg, directUrl) ? this.getCustomJsonHeaders(cfg) : {},
         'audio/mpeg',
-        `audio::custom::${track.id}`
+        `audio-v2::custom::${track.id}`
       )
       return {
         url: proxyUrl,
@@ -603,7 +693,27 @@ export class CustomSourceProvider implements OnlineMusicProvider {
   }
 
   async getLyrics(track: Track): Promise<LyricResult> {
-    const cfg = this.getConfig()
+    const cfg = this.activeConfig()
+    if (cfg) {
+      const lyricUrl = track.extra?.lyricUrl || `${cfg.baseUrl}/lyrics/${encodeURIComponent(track.id)}`
+      try {
+        const res = await fetch(lyricUrl, {
+          headers: cfg.protocol === 'subsonic' ? {} : this.getCustomJsonHeaders(cfg)
+        })
+        if (res.ok) {
+          const contentType = res.headers.get('content-type') ?? ''
+          const raw = contentType.includes('json')
+            ? String(((await res.json().catch(() => null)) as any)?.lyrics ?? '')
+            : await res.text()
+          if (raw.trim()) {
+            const parsed = parseLrc(raw)
+            if (parsed.length > 0) return { lines: parsed, raw, source: 'online' }
+          }
+        }
+      } catch {
+        // fall through to Subsonic/LRCLIB
+      }
+    }
     if (cfg?.protocol === 'subsonic') {
       try {
         const res = await fetch(

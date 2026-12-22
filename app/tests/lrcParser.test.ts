@@ -39,10 +39,125 @@ describe('lrcParser', () => {
 `
     const lines = parseLrc(raw)
     expect(lines).toHaveLength(2)
-    expect(lines[0].time).toBeCloseTo(4.5, 3)
-    expect(lines[0].endTime).toBeCloseTo(7.5, 3)
-    expect(getLineVocalEndTime(lines, 0, 120)).toBeCloseTo(7.5, 3)
-    expect(lines[1].time).toBeCloseTo(24.5, 3)
+    // Positive offset delays lyrics: timestamps shift forward.
+    expect(lines[0].time).toBeCloseTo(5.5, 3)
+    expect(lines[0].endTime).toBeCloseTo(8.5, 3)
+    expect(getLineVocalEndTime(lines, 0, 120)).toBeCloseTo(8.5, 3)
+    expect(lines[1].time).toBeCloseTo(25.5, 3)
+  })
+
+  it('applies offsets consistently to enhanced word timings and translations', () => {
+    const raw = `[offset:+500]
+[00:05.00]<00:05.00>Hello <00:05.50>world
+[00:09.00]Next
+`
+    const trans = `[offset:+500]
+[00:05.00]\u4f60\u597d\u4e16\u754c
+`
+    const lines = parseLrc(raw, trans)
+    expect(lines).toHaveLength(2)
+    expect(lines[0].time).toBeCloseTo(5.5, 3)
+    expect(lines[0].words?.[0].time).toBeCloseTo(5.5, 3)
+    expect(lines[0].words?.[1].time).toBeCloseTo(6, 3)
+    expect(lines[0].translation).toBe('\u4f60\u597d\u4e16\u754c')
+    expect(lines[1].time).toBeCloseTo(9.5, 3)
+
+    const negative = parseLrc('[offset:-500]\n[00:05.00]Earlier\n')
+    expect(negative[0].time).toBeCloseTo(4.5, 3)
+  })
+
+  it('does not merge equal-timestamp credit lines into inline translations', () => {
+    const raw = `[00:00.00]Song Title
+[00:00.00]\u4f5c\u8bcd : Someone
+[00:05.00]Hello
+[00:05.00]\u4f60\u597d
+[00:05.00]Producers: Someone
+[00:10.00]World
+[00:10.00]World
+`
+    const lines = parseLrc(raw)
+    const title = lines.find((l) => l.text === 'Song Title')
+    expect(title?.translation).toBeUndefined()
+    const hello = lines.find((l) => l.text === 'Hello')
+    expect(hello?.translation).toBe('\u4f60\u597d')
+    expect(lines.find((l) => l.text === '\u4f5c\u8bcd : Someone')?.translation).toBeUndefined()
+    expect(lines.find((l) => l.text === 'Producers: Someone')?.translation).toBeUndefined()
+    expect(lines.filter((l) => l.text === 'World')).toHaveLength(1)
+    expect(lines.some((l) => l.translation && /Producer|\u4f5c\u8bcd/.test(l.translation))).toBe(false)
+  })
+
+  it('attaches translations one-to-one and skips credit lines', () => {
+    const lines = parseLrc(
+      `[00:00.00]Producers: Someone
+[00:05.00]One
+[00:05.20]Two
+[00:09.00]Three
+`,
+      `[00:00.00]Producers: Producer
+[00:05.10]Translation A
+[00:09.00]Translation C
+`
+    )
+    const credit = lines.find((l) => l.text === 'Producers: Someone')
+    expect(credit?.translation).toBeUndefined()
+    expect(lines.find((l) => l.text === 'One')?.translation).toBe('Translation A')
+    // A single translation cue must not be reused for a nearby line.
+    expect(lines.find((l) => l.text === 'Two')?.translation).toBeUndefined()
+    expect(lines.find((l) => l.text === 'Three')?.translation).toBe('Translation C')
+  })
+
+  it('reports no active line during an explicit instrumental gap', () => {
+    const lines = [
+      { time: 5, text: 'One', endTime: 8 },
+      { time: 15, text: 'Two', endTime: 17 },
+      { time: 25, text: 'Three' }
+    ]
+    expect(findActiveLyricIndex(lines, 6)).toBe(0)
+    expect(findActiveLyricIndex(lines, 8.5)).toBe(-1)
+    expect(findActiveLyricIndex(lines, 12)).toBe(-1)
+    expect(findActiveLyricIndex(lines, 15.1)).toBe(1)
+    expect(findActiveLyricIndex(lines, 22)).toBe(-1)
+    expect(findActiveLyricIndex(lines, 26)).toBe(2)
+    // A final line without an explicit end stays active (existing behavior).
+    expect(findActiveLyricIndex(lines, 500)).toBe(2)
+
+    // Blank-stop gaps from parseLrc expose the same behavior.
+    const parsed = parseLrc('[00:05.00]First\n[00:08.00]\n[00:25.00]Second\n')
+    expect(findActiveLyricIndex(parsed, 12)).toBe(-1)
+    expect(findActiveLyricIndex(parsed, 26)).toBe(1)
+  })
+
+  it('clamps karaoke/vocal end to the next line, explicit end, and track end', () => {
+    const nextLineClamp = [
+      {
+        time: 5,
+        text: 'First',
+        words: [
+          { time: 5, duration: 2, text: 'First' },
+          { time: 10, duration: 5, text: 'overrun' }
+        ]
+      },
+      { time: 12, text: 'Second' }
+    ]
+    expect(getLineVocalEndTime(nextLineClamp, 0, 100)).toBeCloseTo(12, 3)
+
+    const explicitEndClamp = [
+      {
+        time: 5,
+        text: 'Line',
+        endTime: 8,
+        words: [{ time: 5, duration: 10, text: 'Line' }]
+      }
+    ]
+    expect(getLineVocalEndTime(explicitEndClamp, 0, 100)).toBeCloseTo(8, 3)
+
+    const trackEndClamp = [
+      { time: 90, text: 'Last', words: [{ time: 90, duration: 20, text: 'Last' }] }
+    ]
+    expect(getLineVocalEndTime(trackEndClamp, 0, 100)).toBeCloseTo(100, 3)
+
+    const plainLast = [{ time: 98, text: 'Final line without end' }]
+    expect(getLineVocalEndTime(plainLast, 0, 100)).toBeLessThanOrEqual(100)
   })
 
   it('parses verbatim YRC word timestamps and synced translations', () => {

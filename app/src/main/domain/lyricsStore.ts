@@ -1,7 +1,7 @@
 import type { LyricResult, Track } from '../../shared/types'
 import type { VinylDatabase } from '../storage/database'
 
-const LYRICS_DB_PREFIX = 'lyrics-sync-v1::'
+const LYRICS_DB_PREFIX = 'lyrics-sync-v2::'
 export const LYRICS_MISS_TTL_MS = 6 * 60 * 60 * 1000
 
 interface StoredLyrics {

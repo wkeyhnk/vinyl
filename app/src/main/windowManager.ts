@@ -28,6 +28,16 @@ import {
   type ScanProgressEvent
 } from '../shared/types'
 
+function hardenAppWindow(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
+  win.webContents.on('will-redirect', (event) => {
+    event.preventDefault()
+  })
+}
+
 /**
  * Loads our high-resolution luxury Vinyl app icon (build/icon.png), falling back to a matching
  * obsidian + champagne-gold procedural vinyl disc so Tray and Window icons always render cleanly.
@@ -241,6 +251,7 @@ export class WindowManager {
     })
 
     this.mainWindow = win
+    hardenAppWindow(win)
 
     win.once('ready-to-show', () => {
       win.show()
@@ -338,6 +349,7 @@ export class WindowManager {
     })
 
     this.miniWindow = mini
+    hardenAppWindow(mini)
     mini.setAlwaysOnTop(true, 'floating')
 
     mini.on('closed', () => {
@@ -499,6 +511,7 @@ export class WindowManager {
     })
 
     this.lyricsWindow = lyricsWin
+    hardenAppWindow(lyricsWin)
     lyricsWin.setAlwaysOnTop(true, 'screen-saver')
     if (this.lyricsLocked) {
       lyricsWin.setIgnoreMouseEvents(true, { forward: true })

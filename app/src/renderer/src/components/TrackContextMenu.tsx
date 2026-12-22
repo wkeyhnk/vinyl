@@ -1,7 +1,7 @@
 import { t as __t } from '../i18n'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Heart, ListMusic, ListPlus, ListStart, Play, X } from 'lucide-react'
+import { Disc3, FileText, Heart, ListMusic, ListPlus, ListStart, Play, UserRound, X } from 'lucide-react'
 import { favoriteTrackKey, useAppStore } from '../store/useAppStore'
 import { CoverArt } from './CoverArt'
 
@@ -14,6 +14,9 @@ export const TrackContextMenu: React.FC = () => {
   const removeQueueTrackAt = useAppStore((s) => s.removeQueueTrackAt)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
+  const openTrackLyrics = useAppStore((s) => s.openTrackLyrics)
+  const openAlbum = useAppStore((s) => s.openAlbum)
+  const openArtist = useAppStore((s) => s.openArtist)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
   const queue = useAppStore((s) => s.queue)
 
@@ -64,6 +67,16 @@ export const TrackContextMenu: React.FC = () => {
   if (!menu) return null
 
   const track = menu.track
+  const canOpenAlbum = Boolean(
+    track.albumId &&
+      track.albumTitle &&
+      track.albumTitle !== 'SoundCloud' &&
+      track.albumTitle !== 'YouTube Music' &&
+      !track.albumId.startsWith('sc-user-') &&
+      !track.albumId.startsWith('yt-channel-') &&
+      !track.albumId.startsWith('yt-liked-') &&
+      !track.albumId.startsWith('yt-search-')
+  )
   const queueIdx = queue.findIndex((t) => t.id === track.id && t.source === track.source)
   const isFavorite = favoriteKeys.has(favoriteTrackKey(track))
   const run = (fn: () => void) => {
@@ -145,6 +158,52 @@ export const TrackContextMenu: React.FC = () => {
           >
             <X size={15} />
             <span>{__t("Remove from queue")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          role="menuitem"
+          className="track-menu-item"
+          onClick={() => run(() => void openTrackLyrics(track))}
+        >
+          <FileText size={15} />
+          <span>{__t("Song lyrics")}</span>
+        </button>
+        {canOpenAlbum && (
+          <button
+            type="button"
+            role="menuitem"
+            className="track-menu-item"
+            onClick={() =>
+              run(() =>
+                void openAlbum({
+                  id: track.albumId,
+                  source: track.source,
+                  title: track.albumTitle,
+                  artist: track.artist,
+                  coverUrl: track.coverUrl,
+                  year: track.year,
+                  genre: track.genre,
+                  trackCount: 0,
+                  totalPlayCount: 0,
+                  collectedTrackCount: 0
+                })
+              )
+            }
+          >
+            <Disc3 size={15} />
+            <span>{__t("Go to album")}</span>
+          </button>
+        )}
+        {track.artist && (
+          <button
+            type="button"
+            role="menuitem"
+            className="track-menu-item"
+            onClick={() => run(() => void openArtist(track.source, track.artist))}
+          >
+            <UserRound size={15} />
+            <span>{__t("Go to artist")}</span>
           </button>
         )}
         <div className="track-menu-sep" />

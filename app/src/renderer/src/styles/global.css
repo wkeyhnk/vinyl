@@ -3671,9 +3671,14 @@ button {
 
 .detail-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 11px;
   margin: 18px 0 20px;
+}
+.detail-action-pill {
+  white-space: nowrap;
+  min-width: max-content;
 }
 
 .detail-action-pill {
@@ -14590,3 +14595,192 @@ button {
   animation-delay: 0.12s;
 }
 
+
+/* Playlist cover/description tools */
+.detail-sleeve {
+  position: relative;
+}
+.detail-cover-tools {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  z-index: 4;
+}
+.detail-cover-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(12, 16, 22, 0.72);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(14px);
+  transition: background 0.18s ease, transform 0.18s ease;
+}
+.detail-cover-tool-btn:hover {
+  background: rgba(12, 16, 22, 0.9);
+  transform: translateY(-1px);
+}
+.playlist-description-block {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.playlist-description-text {
+  margin: 0;
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(245, 248, 252, 0.84);
+  white-space: pre-wrap;
+  text-align: center;
+}
+.playlist-description-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(245, 248, 252, 0.8);
+  font-size: 12px;
+  cursor: pointer;
+}
+.playlist-description-edit-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+.playlist-description-form {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.playlist-description-form textarea {
+  width: 100%;
+  resize: vertical;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(10, 14, 20, 0.55);
+  color: #fff;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.playlist-description-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.playlist-description-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.playlist-description-actions button[type='submit'] {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* Full song lyrics panel (mounted from any view via the L key or track menu) */
+.lyrics-panel-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5vh 5vw;
+  background: rgba(4, 7, 11, 0.58);
+  backdrop-filter: blur(18px);
+  animation: lyricsPanelIn 0.22s ease;
+}
+.lyrics-panel-sheet {
+  width: min(760px, 92vw);
+  height: min(78vh, 760px);
+  max-height: 88vh;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+@keyframes lyricsPanelIn {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.queue-drawer-empty-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+.queue-drawer-empty-btn {
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.queue-drawer-empty-btn.primary {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.vsearch-album-source {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  vertical-align: middle;
+  opacity: 0.9;
+}
+
+/* Half-screen / minimum-window layout: keep both header side controls inside the frame */
+@media (max-width: 1100px) {
+  .shelf-header.cf-header {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .shelf-header-right {
+    gap: 6px;
+  }
+  .shelf-header-right .cf-ghost-icon-btn {
+    display: none;
+  }
+  .cf-search-pill,
+  .cf-search-pill:focus-within {
+    width: 132px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .detail-actions {
+    gap: 8px;
+  }
+  .detail-action-pill {
+    padding-left: 12px;
+    padding-right: 12px;
+    font-size: 12.5px;
+  }
+}

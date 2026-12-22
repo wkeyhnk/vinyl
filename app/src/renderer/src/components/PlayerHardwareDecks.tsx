@@ -1,7 +1,7 @@
 import { t as __t } from '../i18n'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Disc3, ListMusic, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { findActiveLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
+import { findActiveLyricIndex, findPreviousLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
 import type { LyricLine, PaletteTheme, Track } from '../../../shared/types'
 import { getAudioReactiveLevels } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -471,7 +471,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
 }) => {
   const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, lines.length > 0)
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
-  const resolvedIdx = activeIdx >= 0 ? activeIdx : 0
+  const resolvedIdx = activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
   const activeLine = lines[resolvedIdx] ?? null
   const [hoverSeek, setHoverSeek] = useState(false)
 

@@ -8,10 +8,57 @@ export interface ProxiedStreamEntry {
   liveFactory?: (signal: AbortSignal) => ReadableStream<Uint8Array>
   cacheKey?: string
   createdAt: number
+  lastAccessedAt: number
 }
 
+export interface ByteRange {
+  start: number
+  end: number
+}
+
+export const STREAM_TOKEN_TTL_MS = 30 * 60 * 1000
+export const STREAM_TOKEN_RECENT_MS = 60 * 1000
+const PROBE_MAX_BYTES = 64
 const MAX_ENTRIES = 120
 const MAX_BUFFER_ENTRIES = 3
+
+/**
+ * Strict single-range parser shared by all protocol handlers.
+ * Supports `bytes=start-end`, `bytes=start-` and suffix `bytes=-length`.
+ * Returns null when no Range header was supplied, 'invalid' for malformed /
+ * unsatisfiable / multi-range headers, or the clamped inclusive byte range.
+ */
+export function parseRangeHeader(
+  rangeHeader: string | null | undefined,
+  totalSize: number
+): ByteRange | 'invalid' | null {
+  if (rangeHeader === null || rangeHeader === undefined) return null
+  if (!Number.isSafeInteger(totalSize) || totalSize <= 0) return 'invalid'
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader)
+  if (!match) return 'invalid'
+  const [, startRaw, endRaw] = match
+  if (startRaw === '' && endRaw === '') return 'invalid'
+
+  if (startRaw === '') {
+    // Suffix range: bytes=-500 means the last 500 bytes.
+    const suffixLength = Number(endRaw)
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return 'invalid'
+    const start = Math.max(0, totalSize - suffixLength)
+    return { start, end: totalSize - 1 }
+  }
+
+  const start = Number(startRaw)
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) return 'invalid'
+
+  if (endRaw === '') {
+    return { start, end: totalSize - 1 }
+  }
+
+  const requestedEnd = Number(endRaw)
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) return 'invalid'
+  return { start, end: Math.min(requestedEnd, totalSize - 1) }
+}
 
 export function sniffAudioMime(bytes: Uint8Array, fallbackMime = 'audio/mpeg'): string {
   if (bytes.length >= 4) {
@@ -86,8 +133,74 @@ export function extToAudioMime(ext?: string): string {
   }
 }
 
+async function readLimitedPrefix(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit: number
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (total < limit) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value || value.byteLength === 0) continue
+    const remaining = limit - total
+    if (value.byteLength <= remaining) {
+      chunks.push(value)
+      total += value.byteLength
+    } else {
+      chunks.push(value.subarray(0, remaining))
+      total += remaining
+      break
+    }
+  }
+  if (chunks.length === 1) return chunks[0]
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
 class StreamProxyRegistry {
   private entries = new Map<string, ProxiedStreamEntry>()
+
+  private cleanupExpired(now = Date.now()): void {
+    for (const [token, entry] of this.entries) {
+      if (now - entry.lastAccessedAt > STREAM_TOKEN_TTL_MS) {
+        this.entries.delete(token)
+      }
+    }
+  }
+
+  private evictOne(now = Date.now()): void {
+    // Map order tracks LRU order (touched entries move to the end). Avoid
+    // dropping tokens that were used within the recent-activity window when an
+    // older idle token is available; if all tokens are recent, drop the LRU one
+    // so the registry still stays bounded.
+    let fallback: string | undefined
+    for (const [token, entry] of this.entries) {
+      if (fallback === undefined) fallback = token
+      if (now - entry.lastAccessedAt > STREAM_TOKEN_RECENT_MS) {
+        this.entries.delete(token)
+        return
+      }
+    }
+    if (fallback !== undefined) this.entries.delete(fallback)
+  }
+
+  private insert(entry: Omit<ProxiedStreamEntry, 'lastAccessedAt'>, now = Date.now()): string {
+    this.cleanupExpired(now)
+    while (this.entries.size >= MAX_ENTRIES) {
+      const before = this.entries.size
+      this.evictOne(now)
+      if (this.entries.size === before) break
+    }
+    const token = randomBytes(12).toString('hex')
+    this.entries.set(token, { ...entry, lastAccessedAt: now })
+    return token
+  }
 
   register(
     url: string,
@@ -95,18 +208,13 @@ class StreamProxyRegistry {
     mimeType: string,
     cacheKey?: string
   ): string {
-    const token = randomBytes(12).toString('hex')
-    this.entries.set(token, {
+    const token = this.insert({
       url,
       headers,
       mimeType,
       cacheKey,
       createdAt: Date.now()
     })
-    if (this.entries.size > MAX_ENTRIES) {
-      const oldestKey = this.entries.keys().next().value
-      if (oldestKey) this.entries.delete(oldestKey)
-    }
     return `vinyl-local://stream/${token}`
   }
 
@@ -114,45 +222,51 @@ class StreamProxyRegistry {
     factory: (signal: AbortSignal) => ReadableStream<Uint8Array>,
     mimeType: string
   ): string {
-    const token = randomBytes(12).toString('hex')
-    this.entries.set(token, {
+    const token = this.insert({
       url: '',
       headers: {},
       mimeType,
       liveFactory: factory,
       createdAt: Date.now()
     })
-    if (this.entries.size > MAX_ENTRIES) {
-      const oldestKey = this.entries.keys().next().value
-      if (oldestKey) this.entries.delete(oldestKey)
-    }
     return `vinyl-local://stream/${token}`
   }
 
   registerBuffer(buffer: Buffer, mimeType: string): string {
     // Keep at most MAX_BUFFER_ENTRIES decrypted buffers in RAM to keep memory footprint low
-    const bufferKeys: string[] = []
-    for (const [k, v] of this.entries.entries()) {
-      if (v.buffer) bufferKeys.push(k)
-    }
-    while (bufferKeys.length >= MAX_BUFFER_ENTRIES) {
-      const oldest = bufferKeys.shift()
-      if (oldest) this.entries.delete(oldest)
+    const now = Date.now()
+    this.cleanupExpired(now)
+    const bufferEntries = [...this.entries.entries()]
+      .filter(([, v]) => v.buffer !== undefined)
+      .sort((a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt)
+    while (bufferEntries.length >= MAX_BUFFER_ENTRIES) {
+      const oldest = bufferEntries.shift()
+      if (oldest) this.entries.delete(oldest[0])
     }
 
-    const token = randomBytes(12).toString('hex')
-    this.entries.set(token, {
+    const token = this.insert({
       url: '',
       headers: {},
       mimeType,
       buffer,
-      createdAt: Date.now()
+      createdAt: now
     })
     return `vinyl-local://stream/${token}`
   }
 
   get(token: string): ProxiedStreamEntry | undefined {
-    return this.entries.get(token)
+    const entry = this.entries.get(token)
+    if (!entry) return undefined
+    const now = Date.now()
+    if (now - entry.lastAccessedAt > STREAM_TOKEN_TTL_MS) {
+      this.entries.delete(token)
+      return undefined
+    }
+    entry.lastAccessedAt = now
+    // Move to the most-recent end of the Map for LRU eviction.
+    this.entries.delete(token)
+    this.entries.set(token, entry)
+    return entry
   }
 
   async probeAndRegister(
@@ -171,22 +285,29 @@ class StreamProxyRegistry {
       if (!rawUrl) continue
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
       try {
         const res = await fetch(rawUrl, {
           method: 'GET',
           headers: {
             ...baseHeaders,
-            Range: 'bytes=0-63'
+            Range: `bytes=0-${PROBE_MAX_BYTES - 1}`
           },
           signal: controller.signal
         })
-        clearTimeout(timer)
 
         if (res.status !== 200 && res.status !== 206) {
+          await res.body?.cancel().catch(() => undefined)
           continue
         }
+        if (!res.body) continue
+
         const contentType = res.headers.get('content-type') ?? ''
-        const buf = new Uint8Array(await res.arrayBuffer())
+        reader = res.body.getReader()
+        const buf = await readLimitedPrefix(reader, PROBE_MAX_BYTES)
+        await reader.cancel().catch(() => undefined)
+        reader = null
+
         if (buf.length < 16) continue
         if (looksLikeTextOrHtml(buf, contentType)) continue
 
@@ -197,7 +318,16 @@ class StreamProxyRegistry {
         const proxyUrl = this.register(rawUrl, baseHeaders, mimeType)
         return { proxyUrl, mimeType, matchedUrl: rawUrl }
       } catch {
+        // try the next candidate; the timer is cleared in finally
+      } finally {
         clearTimeout(timer)
+        if (reader) {
+          try {
+            await reader.cancel()
+          } catch {
+            // ignore cancel errors
+          }
+        }
       }
     }
     return null

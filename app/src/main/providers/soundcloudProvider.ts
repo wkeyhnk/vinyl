@@ -16,15 +16,14 @@ import { spawn } from 'child_process'
 import { streamProxy } from '../protocol/streamProxy'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
+import { applyCurrentProxyToSession, getSubprocessProxyUrl } from '../networkProxy'
 import type { OnlineMusicProvider, ProviderContext } from './types'
 
 const API = 'https://api-v2.soundcloud.com'
 const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 const SC_LOGIN_PARTITION = 'persist:soundcloud-login'
-const SC_SIGNIN_URL = 'https://m.soundcloud.com/signin'
-const SC_MOBILE_UA =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36'
+const SC_SIGNIN_URL = 'https://soundcloud.com/signin'
 
 function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 12000): Promise<Response> {
   const controller = new AbortController()
@@ -141,80 +140,204 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return { accessToken: raw }
   }
 
+  private async readCookieTokens(): Promise<{ accessToken?: string; refreshToken?: string }> {
+    try {
+      const cookies = await session.fromPartition(SC_LOGIN_PARTITION).cookies.get({})
+      const scCookies = cookies.filter((c) => (c.domain || '').includes('soundcloud.com'))
+      const accessToken = scCookies.find((c) => c.name === 'oauth_token')?.value
+      const refreshToken = scCookies.find((c) => c.name === 'oauth_refresh_token')?.value
+      return { accessToken, refreshToken }
+    } catch {
+      return {}
+    }
+  }
+
+  private async tokenCandidates(): Promise<string[]> {
+    const live = await this.readCookieTokens()
+    const stored = this.tokenData()
+    return Array.from(
+      new Set(
+        [live.accessToken, stored.accessToken].filter((v): v is string => Boolean(v && v.trim()))
+      )
+    )
+  }
+
+  private async hasAccessToken(): Promise<boolean> {
+    return (await this.tokenCandidates()).length > 0
+  }
+
+  private async persistSession(
+    accessToken: string,
+    refreshToken: string | undefined,
+    profile: { userId: string; nickname: string; avatarUrl?: string }
+  ): Promise<void> {
+    this.ctx.vault.set({
+      source: 'soundcloud',
+      cookie: '',
+      token: JSON.stringify({ accessToken, refreshToken: refreshToken || '' }),
+      profile,
+      loginMethod: 'web-fallback',
+      updatedAt: Date.now()
+    })
+    this.profileCache = { token: accessToken, profile, at: Date.now() }
+  }
+
   private async api(
     path: string,
     params: Record<string, string | number> = {},
-    opts: { auth?: boolean; retry?: boolean } = {}
+    opts: { auth?: boolean; retry?: boolean; token?: string } = {}
   ): Promise<any> {
     const cid = await this.getClientId()
     if (!cid) return null
-    const token = opts.auth !== false ? this.tokenData().accessToken : undefined
-    const qs = new URLSearchParams({
-      client_id: cid,
-      ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]))
-    })
-    const headers: Record<string, string> = { 'User-Agent': UA }
-    if (token) headers.Authorization = `OAuth ${token}`
-    const res = await fetchWithTimeout(`${API}${path}?${qs.toString()}`, { headers }).catch(() => null)
-    if (!res) return null
-    if ((res.status === 401 || res.status === 403) && !opts.retry) {
-      if (token) {
-        // Token expired or rejected — retry as anonymous so public catalog keeps working.
-        return this.api(path, params, { auth: false, retry: false })
-      }
-      this.clientIdCache = ''
-      await this.getClientId(true)
-      return this.api(path, params, { ...opts, retry: true })
+    const baseParams = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]))
+    const tokens = opts.auth !== false ? await this.tokenCandidates() : []
+    const tried = new Set<string>()
+
+    const request = async (
+      clientId: string,
+      token?: string
+    ): Promise<{ res: Response | null; json?: any }> => {
+      const qs = new URLSearchParams({ client_id: clientId, ...baseParams })
+      const headers: Record<string, string> = { 'User-Agent': UA }
+      if (token) headers.Authorization = `OAuth ${token}`
+      const res = await fetchWithTimeout(`${API}${path}?${qs.toString()}`, { headers }).catch(
+        () => null
+      )
+      if (!res) return { res: null }
+      if (!res.ok) return { res }
+      return { res, json: await res.json().catch(() => null) }
     }
-    if (!res.ok) return null
-    return res.json().catch(() => null)
+
+    const tokenOrder = opts.token
+      ? [opts.token, ...tokens.filter((token) => token !== opts.token)]
+      : tokens
+    for (const token of tokenOrder) {
+      if (tried.has(token)) continue
+      tried.add(token)
+      const result = await request(cid, token)
+      if (result.res?.ok) return result.json ?? null
+      if (!result.res || (result.res.status !== 401 && result.res.status !== 403)) return null
+    }
+
+    // All stored/live tokens were rejected, or this was an anonymous request whose
+    // client id expired. Refresh BOTH client id and cookie tokens once, then fall back
+    // to anonymous only after exhausting every token. A stale second token must never
+    // short-circuit into returning null for public catalog calls.
+    this.clientIdCache = ''
+    this.clientIdFetchedAt = 0
+    const freshCid = (await this.getClientId(true).catch(() => '')) || cid
+    const freshTokens = (await this.tokenCandidates()).filter((token) => !tried.has(token))
+    const fresh = await this.readCookieTokens()
+    if (fresh.accessToken && !freshTokens.includes(fresh.accessToken) && !tried.has(fresh.accessToken)) {
+      freshTokens.unshift(fresh.accessToken)
+    }
+    for (const token of freshTokens) {
+      if (tried.has(token)) continue
+      tried.add(token)
+      const result = await request(freshCid, token)
+      if (result.res?.ok) return result.json ?? null
+      if (!result.res || (result.res.status !== 401 && result.res.status !== 403)) return null
+    }
+    const anonymous = await request(freshCid, undefined)
+    if (anonymous.res?.ok) return anonymous.json ?? null
+    return null
   }
 
-  private async fetchMe(token: string): Promise<{ userId: string; nickname: string; avatarUrl?: string } | null> {
+  private async fetchMeResult(
+    token: string,
+    retriedClientId = false
+  ): Promise<{
+    profile: { userId: string; nickname: string; avatarUrl?: string } | null
+    rejected: boolean
+  }> {
     if (this.profileCache && this.profileCache.token === token && Date.now() - this.profileCache.at < 60_000) {
-      return this.profileCache.profile
+      return { profile: this.profileCache.profile, rejected: false }
     }
     const cid = await this.getClientId()
-    if (!cid) return null
+    if (!cid) return { profile: null, rejected: false }
     const res = await fetchWithTimeout(`${API}/me?client_id=${encodeURIComponent(cid)}`, {
       headers: { 'User-Agent': UA, Authorization: `OAuth ${token}` }
     }).catch(() => null)
-    if (!res || !res.ok) return null
+    if (!res) return { profile: null, rejected: false }
+    if (res.status === 401 || res.status === 403) {
+      if (!retriedClientId) {
+        this.clientIdCache = ''
+        this.clientIdFetchedAt = 0
+        await this.getClientId(true).catch(() => '')
+        return this.fetchMeResult(token, true)
+      }
+      return { profile: null, rejected: true }
+    }
+    if (!res.ok) return { profile: null, rejected: false }
     const json = (await res.json().catch(() => null)) as any
-    if (!json?.id) return null
+    if (!json?.id) return { profile: null, rejected: false }
     const profile = {
       userId: String(json.id),
       nickname: String(json.username || json.full_name || 'SoundCloud'),
       avatarUrl: artwork({ avatar_url: json.avatar_url })
     }
     this.profileCache = { token, profile, at: Date.now() }
-    return profile
+    return { profile, rejected: false }
+  }
+
+  private async fetchMe(token: string): Promise<{ userId: string; nickname: string; avatarUrl?: string } | null> {
+    return (await this.fetchMeResult(token)).profile
   }
 
   private async authenticatedProfile(): Promise<{ userId: string; nickname: string; avatarUrl?: string } | null> {
-    const cred = this.ctx.vault.get('soundcloud')
-    const token = this.tokenData().accessToken
-    if (!cred || !token) return null
-    return this.fetchMe(token)
+    const tokens = await this.tokenCandidates()
+    const live = await this.readCookieTokens()
+    for (const token of tokens) {
+      const result = await this.fetchMeResult(token)
+      if (result.profile) {
+        const stored = this.tokenData().accessToken
+        if (stored !== token || (live.refreshToken && !this.tokenData().refreshToken)) {
+          await this.persistSession(token, live.refreshToken, result.profile).catch(() => {})
+        }
+        return result.profile
+      }
+    }
+    return null
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
     const cid = await this.getClientId()
     const cred = this.ctx.vault.get('soundcloud')
-    const profile = cred ? await this.authenticatedProfile() : null
-    if (profile) {
+    const live = await this.readCookieTokens()
+    const tokens = await this.tokenCandidates()
+    let sawRejected = false
+    for (const token of tokens) {
+      const result = await this.fetchMeResult(token)
+      if (result.profile) {
+        const storedTokens = this.tokenData()
+        const storedRefresh = Boolean(storedTokens.refreshToken)
+        if (storedTokens.accessToken !== token || (live.refreshToken && !storedRefresh)) {
+          await this.persistSession(token, live.refreshToken, result.profile).catch(() => {})
+        }
+        return {
+          source: 'soundcloud',
+          loggedIn: true,
+          profile: result.profile,
+          loginMethod: 'web-fallback',
+          updatedAt: Date.now()
+        }
+      }
+      if (result.rejected) sawRejected = true
+    }
+    // Network failure with a stored, previously verified profile: stay signed in
+    // instead of flashing the login button when the connection is temporarily down.
+    if (!sawRejected && cred?.profile && tokens.length > 0) {
       return {
         source: 'soundcloud',
         loggedIn: true,
-        profile,
+        profile: cred.profile as AuthStatus['profile'],
         loginMethod: 'web-fallback',
-        updatedAt: cred?.updatedAt ?? Date.now()
+        updatedAt: cred.updatedAt
       }
     }
     return {
       source: 'soundcloud',
-      loggedIn: Boolean(cid),
-      profile: { userId: 'soundcloud', nickname: 'SoundCloud' },
+      loggedIn: false,
       loginMethod: 'anonymous',
       updatedAt: Date.now()
     }
@@ -230,9 +353,9 @@ export class SoundCloudProvider implements OnlineMusicProvider {
 
   private async runWebLogin(): Promise<AuthStatus> {
     const ses = session.fromPartition(SC_LOGIN_PARTITION)
-    await ses
-      .clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
-      .catch(() => {})
+    // Keep an existing SoundCloud web session: clearing it on every attempt could log
+    // the user out and also discarded a valid login before the poll captured it.
+    await applyCurrentProxyToSession(ses).catch(() => {})
     const parent = this.ctx.getMainWindow()
     const win = new BrowserWindow({
       width: 540,
@@ -254,14 +377,36 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       }
     })
     try {
-      win.webContents.setUserAgent(SC_MOBILE_UA)
+      win.webContents.setUserAgent(UA)
     } catch {
       // ignore
     }
-    // Keep OAuth / Google / Apple sign-in popups inside the same window and session.
+    // OAuth providers (Google / Apple) open a popup. Allow it with the same session
+    // and a real window.opener so their callback can complete; navigating the main
+    // window to the provider broke state/opener checks and left login unfinished.
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) void win.loadURL(url).catch(() => {})
-      return { action: 'deny' }
+      // OAuth pages first open an about:blank window and then navigate it (or use
+      // window.open for their popup capability probe). Rejecting about:blank made
+      // SoundCloud show "Please enable popup windows and try again."
+      if (!/^https?:\/\//i.test(url) && url !== 'about:blank' && url !== '') {
+        return { action: 'deny' }
+      }
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 720,
+          parent: win,
+          autoHideMenuBar: true,
+          backgroundColor: '#0f1115',
+          webPreferences: {
+            session: ses,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
+        }
+      }
     })
 
     return new Promise<AuthStatus>((resolve) => {
@@ -270,17 +415,12 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       let showingError = false
       let pollTimer: ReturnType<typeof setInterval> | null = null
       let loadTimer: ReturnType<typeof setTimeout> | null = null
-      let healthTimer: ReturnType<typeof setTimeout> | null = null
       let loginTimer: ReturnType<typeof setTimeout> | null = null
 
       const clearLoadTimer = () => {
         if (loadTimer) {
           clearTimeout(loadTimer)
           loadTimer = null
-        }
-        if (healthTimer) {
-          clearTimeout(healthTimer)
-          healthTimer = null
         }
       }
       const cleanup = () => {
@@ -329,15 +469,8 @@ export class SoundCloudProvider implements OnlineMusicProvider {
           profile = await this.fetchMe(token).catch(() => null)
         }
         if (profile) {
-          this.ctx.vault.set({
-            source: 'soundcloud',
-            cookie: '',
-            token: JSON.stringify({ accessToken: token, refreshToken: refresh || '' }),
-            profile,
-            loginMethod: 'web-fallback',
-            updatedAt: Date.now()
-          })
-          this.profileCache = { token, profile, at: Date.now() }
+          const cookies: { refreshToken?: string } = await this.readCookieTokens().catch(() => ({}))
+          await this.persistSession(token, refresh || cookies.refreshToken, profile)
           this.ctx.emitLibraryChanged('soundcloud')
         }
         try {
@@ -376,20 +509,6 @@ export class SoundCloudProvider implements OnlineMusicProvider {
           pageLoaded = true
           showingError = false
           clearLoadTimer()
-          // Some SoundCloud shells finish DOM parsing but stay visually blank when
-          // their client-side bootstrap stalls. Check once the dust settles.
-          healthTimer = setTimeout(() => {
-            if (settled || showingError || win.isDestroyed()) return
-            const probe = win.webContents
-              .executeJavaScript(
-                `(() => { const b = document.body; if (!b) return false; const text = (b.innerText || '').trim(); return text.length > 12 || !!document.querySelector('input,button,a,iframe,video,canvas'); })()`
-              )
-              .catch(() => false)
-            const timeout = new Promise<boolean>((res) => setTimeout(() => res(false), 3000))
-            void Promise.race([probe, timeout]).then((ok) => {
-              if (!ok && !settled) showErrorPage()
-            })
-          }, 5500)
         } catch {
           // ignore
         }
@@ -614,9 +733,11 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     const diskCache = this.ctx.cache
     return streamProxy.registerLive((signal) => {
       const ffmpeg = process.env.VINYL_FFMPEG_PATH || 'ffmpeg'
+      const proxyUrl = getSubprocessProxyUrl()
       const child = spawn(
         ffmpeg,
         [
+          ...(proxyUrl ? ['-http_proxy', proxyUrl] : []),
           '-v',
           'error',
           '-probesize',
@@ -634,7 +755,12 @@ export class SoundCloudProvider implements OnlineMusicProvider {
           '160k',
           'pipe:1'
         ],
-        { stdio: ['ignore', 'pipe', 'pipe'] }
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: proxyUrl
+            ? { ...process.env, http_proxy: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl }
+            : process.env
+        }
       )
       const chunks: Buffer[] = []
       let totalBytes = 0
@@ -807,7 +933,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     if (!cid) {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'SoundCloud недоступен: не удалось получить client_id' }
     }
-    const cacheKey = `audio::soundcloud::${track.id}`
+    const cacheKey = `audio-v2::soundcloud::${track.id}`
     const cachedAudio = this.ctx.cache.getAudioPath(cacheKey)
     if (cachedAudio) {
       return {
@@ -826,7 +952,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       if (alt) {
         raw = alt
       } else {
-        const loggedIn = Boolean(this.tokenData().accessToken)
+        const loggedIn = await this.hasAccessToken()
         return {
           url: '',
           actualQuality: requestedQuality,
@@ -846,9 +972,12 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       if (String(t?.url ?? '').includes('/preview/')) return false
       return proto === 'progressive' || (!proto.includes('hls') && preset.startsWith('mp3'))
     })
+    const authToken = (await this.tokenCandidates())[0]
+    const streamHeaders: Record<string, string> = { 'User-Agent': UA }
+    if (authToken) streamHeaders.Authorization = `OAuth ${authToken}`
     if (progressive?.url) {
       const res = await fetchJson<any>(`${progressive.url}?client_id=${encodeURIComponent(cid)}`, {
-        headers: { 'User-Agent': UA }
+        headers: streamHeaders
       })
       const direct = typeof res?.url === 'string' ? res.url : ''
       if (direct) {
@@ -885,7 +1014,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       )
     if (hlsCand?.url) {
       const resolved = await fetchJson<any>(`${hlsCand.url}?client_id=${cid}`, {
-        headers: { 'User-Agent': UA }
+        headers: streamHeaders
       })
       const hlsUrl = typeof resolved?.url === 'string' ? resolved.url : ''
       if (hlsUrl) {

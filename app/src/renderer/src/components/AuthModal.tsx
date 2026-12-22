@@ -256,12 +256,20 @@ export const AuthModal: React.FC = () => {
     )
     try {
       const status = await window.vinylAPI.openWebLoginFallback(src)
-      if (src === 'youtube' && status?.loggedIn) {
+      if (status?.loggedIn) {
         const st = useAppStore.getState()
-        if ((st.settings.disabledSources ?? []).includes('youtube')) {
-          await setSourceEnabled('youtube', true)
+        if ((st.settings.disabledSources ?? []).includes(src)) {
+          await setSourceEnabled(src, true)
         }
-        setFeedback({ ok: true, text: __t("YouTube Music connected") })
+        setFeedback({
+          ok: true,
+          text: src === 'youtube' ? __t("YouTube Music connected") : __t("Signed in successfully")
+        })
+      } else if (src !== 'youtube') {
+        setFeedback({
+          ok: false,
+          text: __t("Sign-in was not completed. Please finish signing in and try again.")
+        })
       }
       await refreshAuthStatuses()
       await activateAndRefresh(src)
@@ -1011,8 +1019,35 @@ export const AuthModal: React.FC = () => {
                         ? __t("YouTube Music works without login. yt-dlp is required for audio streaming.")
                         : __t("SoundCloud works without login: search and play public tracks.")}
                     </div>
+                    {onlineSource === 'soundcloud' && (
+                      <div
+                        className="source-hub-submeta"
+                        style={{ marginTop: 6, whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}
+                      >
+                        {__t("Sign in to SoundCloud to listen to login-only tracks and see your likes and playlists.")}
+                      </div>
+                    )}
+                    {feedback && (
+                      <div className={`custom-source-feedback ${feedback.ok ? 'ok' : 'err'}`}>
+                        {feedback.text}
+                      </div>
+                    )}
                     <div className="source-hub-actions">
-                      <button className="source-hub-btn primary" onClick={() => void handleSyncData()}>
+                      {onlineSource === 'soundcloud' && (
+                        <button
+                          className="source-hub-btn primary"
+                          disabled={busy === 'soundcloud'}
+                          onClick={() => void handleWebLogin('soundcloud')}
+                        >
+                          {busy === 'soundcloud' ? (
+                            <Loader2 size={14} className="dock-mini-cover spinning" />
+                          ) : (
+                            <LogIn size={14} />
+                          )}
+                          <span>{__t("Sign in to SoundCloud")}</span>
+                        </button>
+                      )}
+                      <button className="source-hub-btn" onClick={() => void handleSyncData()}>
                         <RefreshCw size={14} />
                         <span>{__t("Check connection")}</span>
                       </button>

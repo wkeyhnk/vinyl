@@ -38,7 +38,7 @@ export function trackDedupKey(t: Track): string {
     .toLowerCase()
     .replace(/[\s\-_'"`()（）[\]【】·.,!！?？]/g, '')
   const primaryArtist = (t.artist || '')
-    .split(/\s*(?:\/|&|,|、|feat\.?|ft\.?)\s*/i)[0]
+    .split(/\s*(?:\/|&|,|、|\bfeat\.?(?=\s|$)|\bft\.?(?=\s|$)|\bfeaturing\b)\s*/i)[0]
     .toLowerCase()
     .replace(/[\s\-_'"`()（）[\]【】·.,!！?？]/g, '')
   return `${normTitle}::${primaryArtist}`
@@ -223,7 +223,7 @@ const GENRE_SIMILAR_ARTISTS: Record<string, string[]> = {
 
 export function splitPrimaryArtists(artistStr: string): string[] {
   return (artistStr || '')
-    .split(/\s*(?:\/|&|,|、|feat\.?|ft\.?)\s*/i)
+    .split(/\s*(?:\/|&|,|、|\bfeat\.?(?=\s|$)|\bft\.?(?=\s|$)|\bfeaturing\b)\s*/i)
     .map((s) => s.trim())
     .filter((s) => s.length >= 1 && s.toLowerCase() !== 'Unknown artist' && s.toLowerCase() !== 'various artists')
 }

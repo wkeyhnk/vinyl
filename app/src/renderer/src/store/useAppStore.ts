@@ -230,6 +230,7 @@ export interface AppState {
   lyricOffsetSec: number
   lyrics: LyricLine[]
   showLyrics: boolean
+  lyricsPanelOpen: boolean
   showQueueDrawer: boolean
   playerPalette: PaletteTheme
   currentMotionCoverUrl: string | null
@@ -367,6 +368,9 @@ export interface AppState {
   renameSelectedPlaylist: (title: string) => Promise<boolean>
   deleteSelectedPlaylist: () => Promise<boolean>
   copySelectedPlaylistToVinyl: () => Promise<boolean>
+  setSelectedPlaylistCover: () => Promise<boolean>
+  removeSelectedPlaylistCover: () => Promise<boolean>
+  setSelectedPlaylistDescription: (description: string) => Promise<boolean>
   /** Refresh playlist lists in every loaded space after a mutation. */
   refreshPlaylistCaches: () => Promise<void>
   refreshNativePlaylistsLocal: () => Promise<void>
@@ -399,6 +403,10 @@ export interface AppState {
   previewSettings: (partial: Partial<AppSettings>) => void
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>
   toggleLyrics: () => void
+  toggleLyricsPanel: () => void
+  openLyricsPanel: () => void
+  closeLyricsPanel: () => void
+  openTrackLyrics: (track: Track) => Promise<void>
   toggleLyricTranslation: () => Promise<void>
   setShowQueueDrawer: (open: boolean) => void
 
@@ -421,10 +429,14 @@ let sleepTimerInterval: ReturnType<typeof setInterval> | null = null
 let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
 let lastPlaybackPersistTs = 0
 let playSequence = 0
+let searchRequestSeq = 0
 let artistRequestSeq = 0
+let albumRequestSeq = 0
+let playlistRequestSeq = 0
 let volumeUserSet = false
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
+let pendingResumeSec: number | null = null
 let guessAutoAppendPlayCount = 0
 let guessRadioAdvanceCount = 0
 let lastSkipDirection: 1 | -1 = 1
@@ -632,6 +644,22 @@ export function getExactLyricClock(fallbackTime: number): {
 }
 let lastSnapshotSync = 0
 
+function sanitizeRestoredTrack(track: Track): Track {
+  let next = track
+  if (track.source === 'youtube') {
+    const cleanArtist = String(track.artist ?? '').replace(/\s*[-–—]\s*topic\s*$/i, '').trim()
+    if (cleanArtist && cleanArtist !== track.artist) next = { ...next, artist: cleanArtist }
+    if (
+      next.coverUrl &&
+      /i9\.ytimg\.com\/s_p\/.*\/maxresdefault\.jpg/i.test(next.coverUrl) &&
+      next.id
+    ) {
+      next = { ...next, coverUrl: `https://i.ytimg.com/vi/${next.id}/hqdefault.jpg` }
+    }
+  }
+  return next
+}
+
 function syncMiniSnapshot(state: AppState, force = false): void {
   const now = Date.now()
   const minInterval = state.isMiniOpen ? 500 : 5000
@@ -653,10 +681,18 @@ function syncDesktopLyricsSnapshot(state: AppState, force = false): void {
   const now = Date.now()
   if (!force && now - lastLyricsSnapshotSync < 360) return
   lastLyricsSnapshotSync = now
+  let liveTime = state.currentTime
+  if (state.clipPlaybackActive && clipPlaybackController) {
+    const ct = clipPlaybackController.getTime()
+    if (Number.isFinite(ct)) liveTime = ct
+  } else if (audioEngine && !restoredAudioPending) {
+    const clk = audioEngine.getPreciseClock()
+    if (!clk.switching) liveTime = clk.time
+  }
   window.vinylAPI?.syncDesktopLyricsSnapshot({
     track: state.currentTrack,
     isPlaying: state.isPlaying,
-    currentTime: state.currentTime,
+    currentTime: Math.max(0, liveTime),
     duration: state.duration,
     syncedAt: now,
     lines: state.lyrics,
@@ -803,6 +839,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   lyricOffsetSec: 0,
   lyrics: [],
   showLyrics: false,
+  lyricsPanelOpen: false,
   showQueueDrawer: false,
   playerPalette: DEFAULT_PALETTE,
   currentMotionCoverUrl: null,
@@ -1070,8 +1107,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
     if (savedSession && Array.isArray(savedSession.queue) && savedSession.queue.length > 0) {
-      const safeIdx = Math.max(0, Math.min(savedSession.queue.length - 1, savedSession.queueIndex || 0))
-      const restoredTrack = savedSession.queue[safeIdx]
+      const restoredQueue = savedSession.queue.map(sanitizeRestoredTrack)
+      const safeIdx = Math.max(0, Math.min(restoredQueue.length - 1, savedSession.queueIndex || 0))
+      const restoredTrack = restoredQueue[safeIdx]
       const savedVol =
         typeof savedSession.volume === 'number'
           ? Math.max(0, Math.min(1, savedSession.volume))
@@ -1094,7 +1132,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       audioEngine.setVolume(restoredVol)
       restoredAudioPending = true
       set({
-        queue: savedSession.queue,
+        queue: restoredQueue,
         queueIndex: safeIdx,
         currentTrack: restoredTrack,
         currentTime: restoredTime,
@@ -1698,6 +1736,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openAlbum: async (album: Album, origin?: OpenDetailOrigin) => {
+    const requestId = ++albumRequestSeq
+    const matchesCurrent = () => {
+      const cur = get().selectedAlbum
+      return requestId === albumRequestSeq && cur?.id === album.id && cur?.source === album.source
+    }
     set((s) => {
       const nextStack = pushViewStack(s.viewStack, s.activeView, 'albumDetail')
       return {
@@ -1714,7 +1757,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (!origin?.palette) {
       void extractPaletteFromUrl(album.coverUrl).then((palette) => {
-        set({ detailPalette: palette })
+        if (matchesCurrent()) set({ detailPalette: palette })
       })
     }
 
@@ -1734,24 +1777,35 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ selectedAlbum: { ...album, tracklistComplete: true }, selectedAlbumLoading: false })
         return
       }
-      const full = await window.vinylAPI.getAlbumDetail(album.source, album.id, album)
-      if (full) {
-        const mergedFull: Album = {
-          ...full,
-          tracklistComplete: full.tracklistComplete ?? album.tracklistComplete,
-          isSingle: full.isSingle ?? album.isSingle
+      try {
+        const full = await window.vinylAPI.getAlbumDetail(album.source, album.id, album)
+        if (!matchesCurrent()) return
+        if (full) {
+          const mergedFull: Album = {
+            ...full,
+            tracklistComplete: full.tracklistComplete ?? album.tracklistComplete,
+            isSingle: full.isSingle ?? album.isSingle
+          }
+          set({ selectedAlbum: mergedFull, selectedAlbumLoading: false })
+          void extractPaletteFromUrl(full.coverUrl).then((palette) => {
+            if (matchesCurrent()) set({ detailPalette: palette })
+          })
+        } else {
+          set({ selectedAlbumLoading: false })
         }
-        set({ selectedAlbum: mergedFull, selectedAlbumLoading: false })
-        void extractPaletteFromUrl(full.coverUrl).then((palette) => {
-          set({ detailPalette: palette })
-        })
-      } else {
-        set({ selectedAlbumLoading: false })
+      } catch {
+        if (matchesCurrent()) set({ selectedAlbumLoading: false })
+        get().showToast(__t("Could not load album tracks"))
       }
     }
   },
 
   openPlaylist: async (playlist: Playlist, origin?: OpenDetailOrigin) => {
+    const requestId = ++playlistRequestSeq
+    const matchesCurrent = () => {
+      const cur = get().selectedPlaylist
+      return requestId === playlistRequestSeq && cur?.id === playlist.id && cur?.source === playlist.source
+    }
     set((s) => {
       const nextStack = pushViewStack(s.viewStack, s.activeView, 'playlistDetail')
       return {
@@ -1769,15 +1823,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (!origin?.palette) {
       void extractPaletteFromUrl(playlist.coverUrl).then((palette) => {
-        set({ detailPalette: palette })
+        if (matchesCurrent()) set({ detailPalette: palette })
       })
     }
 
     if (window.vinylAPI) {
-      const tracks = playlist.isVinylPlaylist
-        ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id)
-        : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
-      set({ selectedPlaylistTracks: tracks, selectedPlaylistLoading: false })
+      try {
+        const tracks = playlist.isVinylPlaylist
+          ? await window.vinylAPI.getVinylPlaylistTracks(playlist.id)
+          : await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
+        if (!matchesCurrent()) return
+        set({ selectedPlaylistTracks: tracks, selectedPlaylistLoading: false })
+      } catch {
+        if (matchesCurrent()) set({ selectedPlaylistTracks: [], selectedPlaylistLoading: false })
+        get().showToast(__t("Could not load playlist tracks"))
+      }
     }
   },
 
@@ -2306,19 +2366,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   runSearch: async (keyword: string) => {
     const q = keyword.trim()
+    const requestId = ++searchRequestSeq
     set({ searchKeyword: keyword })
     if (!q || !window.vinylAPI) {
       set({ searchResult: null, searchLoading: false })
       return
     }
-    set({ searchLoading: true })
+    set({ searchLoading: true, searchResult: { source: 'all', keyword: keyword, tracks: [], albums: [], playlists: [], artists: [] } })
     try {
       // Search is always hybrid across every enabled connected source, regardless
       // of which library tab is currently open.
       const res = await window.vinylAPI.search('all', q)
+      if (requestId !== searchRequestSeq) return
       set({ searchResult: res, searchLoading: false })
     } catch {
-      set({ searchLoading: false })
+      if (requestId !== searchRequestSeq) return
+      set({ searchResult: null, searchLoading: false })
       get().showToast(__t("Search failed, please try again later"))
     }
   },
@@ -2400,7 +2463,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     nearEndPrefetchKey = ''
     const requestId = ++playSequence
     const stillCurrent = () =>
-      requestId === playSequence && get().currentTrack?.id === track.id
+      requestId === playSequence &&
+      get().currentTrack?.id === track.id &&
+      get().currentTrack?.source === track.source
     const idx = Math.max(0, Math.min(tracks.length - 1, startIndex))
     const track = tracks[idx]
 
@@ -2543,28 +2608,41 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 2-stage instant lyrics: show base/cached lyrics immediately, enrich online translation in background, & prefetch neighbors!
     if (window.vinylAPI) {
+      const lyricsStillCurrent = () => {
+        const cur = get().currentTrack
+        return cur?.id === track.id && cur?.source === track.source
+      }
+      const applyLyrics = (lines: LyricLine[]) => {
+        if (!lyricsStillCurrent() || lines.length === 0) return
+        putLyricsCache(track, lines)
+        set({ lyrics: lines })
+        syncDesktopLyricsSnapshot(get(), true)
+      }
+      const loadFullLyrics = () => {
+        void window.vinylAPI!
+          .getLyrics(track, false)
+          .then((fullRes) => {
+            if (fullRes?.lines?.length) applyLyrics(fullRes.lines)
+          })
+          .catch(() => {})
+      }
       if (!cachedLyrics) {
-        void window.vinylAPI.getLyrics(track, true).then((fastRes) => {
-          if (fastRes?.lines && fastRes.lines.length > 0) {
-            putLyricsCache(track, fastRes.lines)
-            if (get().currentTrack?.id === track.id) {
-              set({ lyrics: fastRes.lines })
-              syncDesktopLyricsSnapshot(get(), true)
+        void window.vinylAPI
+          .getLyrics(track, true)
+          .then((fastRes) => {
+            if (fastRes?.lines && fastRes.lines.length > 0) {
+              applyLyrics(fastRes.lines)
+              const hasTranslations = fastRes.lines.some((l) => Boolean(l.translation?.trim()))
+              if (!hasTranslations && lyricsStillCurrent()) loadFullLyrics()
+            } else if (lyricsStillCurrent()) {
+              // Fast cache is empty (first play or cache reset): actually fetch lyrics.
+              // Previously the network request was only started when fast cache was hit.
+              loadFullLyrics()
             }
-            const hasTranslations = fastRes.lines.some((l) => Boolean(l.translation?.trim()))
-            if (!hasTranslations) {
-              void window.vinylAPI.getLyrics(track, false).then((fullRes) => {
-                if (fullRes?.lines && fullRes.lines.length > 0) {
-                  putLyricsCache(track, fullRes.lines)
-                  if (get().currentTrack?.id === track.id) {
-                    set({ lyrics: fullRes.lines })
-                    syncDesktopLyricsSnapshot(get(), true)
-                  }
-                }
-              })
-            }
-          }
-        })
+          })
+          .catch(() => {
+            if (lyricsStillCurrent()) loadFullLyrics()
+          })
       }
       prefetchNeighborLyrics(tracks, idx)
     }
@@ -2603,11 +2681,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       if (!stillCurrent()) return false
       if (resolution?.unplayablePreview) {
-        if (blockedPreview.length === 0) {
+        const notice =
+          resolution.notice ||
+          __t("The audio stream of this track is temporarily unavailable")
+        if (!blockedPreview.some((item) => item.notice === notice)) {
           blockedPreview.push({
-            notice:
-              resolution.notice ||
-              __t("The audio stream of this track is temporarily unavailable"),
+            notice,
             action:
               resolution.unplayablePreview === 'login'
                 ? {
@@ -2626,9 +2705,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         return false
       }
       if (resolution.isPreviewOnly) {
-        // Keep the preview only as a last resort; try other availability sources
-        // first so a full SoundCloud/local stream wins over a Yandex preview.
-        if (previewFallback.length === 0) previewFallback.push({ candidate, resolution })
+        // Keep every preview as a last resort; try other availability sources first
+        // so a full stream wins, and if the first preview fails we still have backups.
+        if (
+          !previewFallback.some(
+            (item) =>
+              item.candidate.source === candidate.source &&
+              item.candidate.id === candidate.id &&
+              item.resolution.url === resolution.url
+          )
+        ) {
+          previewFallback.push({ candidate, resolution })
+        }
         return false
       }
       set({
@@ -2653,13 +2741,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    for (let ci = 0; ci < candidates.length && !started && blockedPreview.length === 0; ci++) {
+    for (let ci = 0; ci < candidates.length && !started; ci++) {
       if (!stillCurrent()) return
       const candidate = candidates[ci]
       const maxAttempts = ci === 0 ? 3 : 2
       const qualities: AudioQuality[] = [requestedQuality]
       if (candidate.source !== 'local' && requestedQuality !== 'standard') qualities.push('standard')
-      for (let attempt = 0; attempt < maxAttempts && !started && blockedPreview.length === 0; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts && !started; attempt++) {
         if (!stillCurrent()) return
         const isRetry = ci > 0 || attempt > 0
         if (isRetry) {
@@ -2672,7 +2760,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (!stillCurrent()) return
         }
         for (const q of qualities) {
-          if (blockedPreview.length > 0) break
           if (!stillCurrent()) return
           if (await tryLoad(candidate, q)) {
             started = true
@@ -2684,8 +2771,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (!stillCurrent()) return
+    if (!started && previewFallback.length > 0) {
+      for (const pf of previewFallback) {
+        if (!stillCurrent()) return
+        set({
+          actualQuality: pf.resolution.actualQuality,
+          streamNotice: pf.resolution.notice ?? null,
+          streamOffsetSec: pf.resolution.previewStartSec ?? 0,
+          playbackStatus: 'buffering',
+          playbackError: null,
+          isPlaying: false
+        })
+        try {
+          await audioEngine?.loadAndPlay(pf.candidate, pf.resolution.url, {
+            ...transitionOpts,
+            suppressPlayback: clipMode
+          })
+          if (!stillCurrent()) return
+          finalNotice = pf.resolution.notice
+          started = true
+          break
+        } catch (err) {
+          attemptErrors.push(
+            cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed"))
+          )
+        }
+      }
+    }
     if (!started && blockedPreview.length > 0) {
       const blocked = blockedPreview[0]
+      pendingResumeSec = null
       audioEngine?.stopForTrackSwitch(false)
       set({
         isPlaying: false,
@@ -2695,30 +2810,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(blocked.notice, blocked.action)
       return
     }
-    if (!started && previewFallback.length > 0) {
-      const pf = previewFallback[0]
-      set({
-        actualQuality: pf.resolution.actualQuality,
-        streamNotice: pf.resolution.notice ?? null,
-        streamOffsetSec: pf.resolution.previewStartSec ?? 0,
-        playbackStatus: 'buffering',
-        playbackError: null,
-        isPlaying: false
-      })
-      try {
-        await audioEngine?.loadAndPlay(pf.candidate, pf.resolution.url, {
-          ...transitionOpts,
-          suppressPlayback: clipMode
-        })
-        if (!stillCurrent()) return
-        finalNotice = pf.resolution.notice
-        started = true
-      } catch (err) {
-        attemptErrors.push(cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed")))
-      }
-    }
     if (!stillCurrent()) return
     if (!started) {
+      pendingResumeSec = null
       const rawMsg = attemptErrors[attemptErrors.length - 1] ?? ''
       const lower = rawMsg.toLowerCase()
       const friendly =
@@ -2737,6 +2831,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Playback succeeded — reset auto-skip guard & persist session immediately
     consecutiveAutoSkips = 0
     lastSkipDirection = 1
+    if (pendingResumeSec !== null && pendingResumeSec > 0 && !clipMode) {
+      const target = pendingResumeSec
+      pendingResumeSec = null
+      const maxDur = get().duration || track.duration || 0
+      const safe = maxDur > 1 ? Math.min(target, maxDur - 0.5) : target
+      window.setTimeout(() => {
+        if (!stillCurrent()) return
+        audioEngine?.seek(safe)
+        set({ currentTime: safe })
+      }, 60)
+    }
     if (clipMode && resolvedClip) {
       clearClipFadeOutTimer()
       set({
@@ -2939,8 +3044,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           activeQueue = get().queue
         }
         if (nextIdx >= activeQueue.length) {
-          if (repeatMode === 'all') nextIdx = 0
-          else {
+          if (repeatMode === 'all' || (isManualSkip && repeatMode === 'one' && activeQueue.length > 1)) {
+            nextIdx = 0
+          } else {
             audioEngine?.pause()
             return
           }
@@ -3000,7 +3106,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().seekTo(0)
       return
     }
-    const prevIdx = (queueIndex - 1 + queue.length) % queue.length
+    const { repeatMode } = get()
+    let prevIdx = queueIndex - 1
+    if (prevIdx < 0) {
+      if (repeatMode === 'all' || queue.length === 1) prevIdx = queue.length - 1
+      else {
+        get().seekTo(0)
+        return
+      }
+    }
     prefetchedNextPlan = null
     nearEndPrefetchKey = ''
     lastSkipDirection = -1
@@ -3202,6 +3316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         queue: [],
         queueIndex: -1,
         currentTrack: null,
+        lyricsPanelOpen: false,
         isPlaying: false,
         isFlippingSide: false,
         flipTargetSide: null,
@@ -3221,7 +3336,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (wasCurrent) {
       const nextIndex = Math.min(index, nextQueue.length - 1)
       set({ queue: nextQueue, queueIndex: nextIndex })
-      void get().playTrackList(nextQueue, nextIndex, false, get().crossAlbumHop)
+      void get().playTrackList(
+        nextQueue,
+        nextIndex,
+        false,
+        get().crossAlbumHop || get().guessRadioMode
+      )
       return removed
     }
 
@@ -3234,9 +3354,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   removeQueueTrackAt: (index) => {
+    const st = get()
+    const wasCurrent =
+      st.queueIndex === index ||
+      Boolean(
+        st.currentTrack &&
+          st.queue[index] &&
+          st.currentTrack.id === st.queue[index].id &&
+          st.currentTrack.source === st.queue[index].source
+      )
     const removed = get().removeFromQueue(index)
     if (!removed) return
-    get().showToast(__tTpl("Removed \"{0}\" from the queue", [removed.title]), {
+    const nextTrack = get().currentTrack
+    const text =
+      wasCurrent && nextTrack && !(nextTrack.id === removed.id && nextTrack.source === removed.source)
+        ? __tTpl("Removed \"{0}\". Now playing \"{1}\"", [removed.title, nextTrack.title])
+        : __tTpl("Removed \"{0}\" from the queue", [removed.title])
+    get().showToast(text, {
       label: __t("Undo"),
       onClick: () => get().restoreQueueTrack(removed, index)
     })
@@ -3265,15 +3399,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const resumeAt = st.currentTime
     const queue = st.queue.length > 0 ? st.queue : [track]
     const idx = Math.max(0, Math.min(queue.length - 1, st.queueIndex >= 0 ? st.queueIndex : 0))
-    await st.playTrackList(queue, idx, false, st.crossAlbumHop)
-    if (resumeAt > 1 && get().currentTrack?.id === track.id) {
-      window.setTimeout(() => {
-        if (get().currentTrack?.id === track.id) {
-          audioEngine?.seek(resumeAt)
-          set({ currentTime: resumeAt })
-        }
-      }, 180)
-    }
+    pendingResumeSec = resumeAt > 1 ? resumeAt : null
+    await st.playTrackList(queue, idx, false, st.crossAlbumHop || st.guessRadioMode)
+    if (pendingResumeSec !== null) pendingResumeSec = null
   },
 
   toggleShuffle: () => {
@@ -3693,6 +3821,38 @@ export const useAppStore = create<AppState>((set, get) => ({
     else await get().refreshPlaylistCaches()
     set({ selectedPlaylist: null, selectedPlaylistTracks: [], selectedPlaylistLoading: false })
     get().goToShelf()
+    return true
+  },
+
+  setSelectedPlaylistCover: async (): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !playlist.isVinylPlaylist || !window.vinylAPI?.setVinylPlaylistCover) return false
+    const updated = await window.vinylAPI.setVinylPlaylistCover(playlist.id).catch(() => null)
+    if (!updated) return false
+    set({ selectedPlaylist: { ...playlist, ...updated } })
+    await get().refreshNativePlaylistsLocal()
+    return true
+  },
+
+  removeSelectedPlaylistCover: async (): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !playlist.isVinylPlaylist || !window.vinylAPI?.removeVinylPlaylistCover) return false
+    const updated = await window.vinylAPI.removeVinylPlaylistCover(playlist.id).catch(() => null)
+    if (!updated) return false
+    set({ selectedPlaylist: { ...playlist, ...updated } })
+    await get().refreshNativePlaylistsLocal()
+    return true
+  },
+
+  setSelectedPlaylistDescription: async (description: string): Promise<boolean> => {
+    const playlist = get().selectedPlaylist
+    if (!playlist || !playlist.isVinylPlaylist || !window.vinylAPI?.setVinylPlaylistDescription) return false
+    const updated = await window.vinylAPI
+      .setVinylPlaylistDescription(playlist.id, description)
+      .catch(() => null)
+    if (!updated) return false
+    set({ selectedPlaylist: { ...playlist, ...updated } })
+    await get().refreshNativePlaylistsLocal()
     return true
   },
 
@@ -4262,6 +4422,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleLyrics: () => set((s) => ({ showLyrics: !s.showLyrics })),
+  toggleLyricsPanel: () => {
+    if (!get().currentTrack) return
+    set((s) => ({ lyricsPanelOpen: !s.lyricsPanelOpen }))
+  },
+  openLyricsPanel: () => {
+    if (get().currentTrack) set({ lyricsPanelOpen: true })
+  },
+  closeLyricsPanel: () => set({ lyricsPanelOpen: false }),
+  openTrackLyrics: async (track: Track) => {
+    const state = get()
+    const same =
+      state.currentTrack?.id === track.id && state.currentTrack?.source === track.source
+    if (same) {
+      if (state.activeView !== 'player') state.openPlayerView()
+      set({ lyricsPanelOpen: true })
+      return
+    }
+    await state.playTrackList([track], 0, true)
+    set({ lyricsPanelOpen: true })
+  },
   toggleLyricTranslation: async () => {
     const next = !get().settings.showLyricTranslation
     await get().updateSettings({ showLyricTranslation: next })

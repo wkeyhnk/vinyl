@@ -27,6 +27,7 @@ import {
 } from '../domain/exploreTaste'
 import { tm } from '../i18n'
 import { streamProxy } from '../protocol/streamProxy'
+import { applyCurrentProxyToSession } from '../networkProxy'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { OnlineMusicProvider, ProviderContext } from './types'
 
@@ -710,6 +711,7 @@ export class SpotifyProvider implements OnlineMusicProvider {
 
   async openWebLoginFallback(): Promise<AuthStatus> {
     const ses = session.fromPartition(SPOTIFY_PARTITION)
+    await applyCurrentProxyToSession(ses).catch(() => {})
 
     const loginResult = await new Promise<{
       cookieHeader: string
@@ -1217,7 +1219,11 @@ export class SpotifyProvider implements OnlineMusicProvider {
       if (detail?.preview_url) previewUrl = String(detail.preview_url)
     }
     if (previewUrl) {
-      const proxyUrl = streamProxy.register(previewUrl, { 'User-Agent': SPOTIFY_UA }, 'audio/mpeg', `audio::spotify::${track.id}`)
+      const proxyUrl = streamProxy.register(
+        previewUrl,
+        { 'User-Agent': SPOTIFY_UA },
+        'audio/mpeg'
+      )
       return {
         url: proxyUrl,
         actualQuality: 'standard',

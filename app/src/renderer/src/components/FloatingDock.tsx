@@ -111,7 +111,8 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const playNext = useAppStore((s) => s.playNext)
   const playPrev = useAppStore((s) => s.playPrev)
   const seekTo = useAppStore((s) => s.seekTo)
-  const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
+  const toggleShuffle = useAppStore((s) => s.toggleShuffle)
+  const cycleRepeatMode = useAppStore((s) => s.cycleRepeatMode)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
   const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
@@ -282,25 +283,27 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
           </button>
 
           <button
-            className={`upper-pill-btn ${shuffle || repeatMode !== 'off' ? 'active' : ''}`}
-            onClick={cyclePlaybackMode}
-            title={
-              shuffle
-                ? __t("Shuffle (click to cycle through the list)")
-                : repeatMode === 'one'
-                  ? __t("Single loop (click to switch to random play)")
-                  : repeatMode === 'all'
-                    ? __t("List loop (click to switch single loop)")
-                    : __t("Play sequentially (click to switch list loop)")
-            }
+            className={`upper-pill-btn ${shuffle ? 'active' : ''}`}
+            onClick={toggleShuffle}
+            title={shuffle ? __t("Shuffle is on") : __t("Shuffle")}
+            aria-label={__t("Shuffle")}
+            aria-pressed={shuffle}
           >
-            {shuffle ? (
-              <Shuffle size={15} />
-            ) : repeatMode === 'one' ? (
-              <Repeat1 size={15} />
-            ) : (
-              <Repeat size={15} />
-            )}
+            <Shuffle size={15} />
+          </button>
+          <button
+            className={`upper-pill-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+            onClick={cycleRepeatMode}
+            title={
+              repeatMode === 'off'
+                ? __t("Repeat is off")
+                : repeatMode === 'all'
+                  ? __t("Repeat all")
+                  : __t("Repeat one track")
+            }
+            aria-label={__t("Repeat")}
+          >
+            {repeatMode === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
           </button>
         </div>
 

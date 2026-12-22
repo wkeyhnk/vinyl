@@ -2,8 +2,8 @@ import { t as __t } from '../i18n'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   findActiveLyricIndex,
-  getLineVocalEndTime,
-  isForeignLyrics
+  findPreviousLyricIndex,
+  getLineVocalEndTime
 } from '../../../shared/lrcParser'
 import type { LyricLine } from '../../../shared/types'
 import { getExactLyricClock, useAppStore } from '../store/useAppStore'
@@ -18,7 +18,6 @@ interface LyricsOverlayProps {
   isDarkText: boolean
   active: boolean
   showTranslation: boolean
-  onToggleTranslation: () => void
   onSeek: (timeSec: number) => void
   onClose: () => void
 }
@@ -463,7 +462,6 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   isDarkText,
   active,
   showTranslation,
-  onToggleTranslation,
   onSeek,
   onClose
 }) => {
@@ -491,11 +489,6 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   })
 
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
-  const hasTranslations = useMemo(
-    () => lines.some((l) => Boolean(l.translation?.trim())) || isForeignLyrics(lines),
-    [lines]
-  )
-
   const scrollToLine = useCallback((idx: number, smooth = true) => {
     const container = containerRef.current
     const el = lineRefs.current[idx]
@@ -515,13 +508,14 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       prevActivePanelRef.current = false
       return
     }
-    const targetIdx = activeIdx >= 0 ? activeIdx : 0
+    const targetIdx =
+      activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
     if (!isBrowsing && lines.length > 0) {
       const justOpened = !prevActivePanelRef.current
       prevActivePanelRef.current = true
       scrollToLine(targetIdx, !justOpened)
     }
-  }, [activeIdx, active, isBrowsing, lines.length, scrollToLine])
+  }, [activeIdx, active, isBrowsing, lines, smoothTime, scrollToLine])
 
   // On-demand momentum inertia after pointer drag release (0% idle CPU when not coasting!)
   const momentumRafRef = useRef<number | null>(null)
@@ -705,18 +699,6 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
               </button>
             </div>
           )}
-          {hasTranslations && (
-            <button
-              className={`lyric-trans-btn ${showTranslation ? 'active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleTranslation()
-              }}
-              title={showTranslation ? __t("Hide translation") : __t("Show translation")}
-              style={{ color: primaryColor }}
-            >
-              {__t("translate")}</button>
-          )}
         </div>
       </div>
 
@@ -725,16 +707,30 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
           style={{
             flex: 1,
             display: 'flex',
+            flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            color: dimTextColor,
-            fontSize: 15,
-            textAlign: 'center',
-            lineHeight: 1.7
+            gap: 10,
+            padding: '0 32px',
+            color: '#ffffff',
+            textAlign: 'center'
           }}
         >
-          {__t("No synchronized lyrics yet")}<br />
-          <span style={{ fontSize: 12 }}>{__t("Local songs support automatically reading .lrc files with the same name in the same directory")}</span>
+          <strong style={{ fontSize: 17, fontWeight: 650, color: primaryColor }}>
+            {__t("No synchronized lyrics yet")}
+          </strong>
+          <span
+            style={{
+              fontSize: 13,
+              lineHeight: 1.65,
+              maxWidth: 430,
+              color: 'rgba(255,255,255,0.66)'
+            }}
+          >
+            {__t(
+              "Local songs support automatically reading .lrc files with the same name in the same directory"
+            )}
+          </span>
         </div>
       ) : (
         <div

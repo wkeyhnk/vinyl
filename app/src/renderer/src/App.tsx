@@ -18,6 +18,7 @@ import { RecordShelf } from './components/RecordShelf'
 import { SourceSwitcherBar } from './components/SourceSwitcherBar'
 import { TitleBar } from './components/TitleBar'
 import { VinylPlayer } from './components/VinylPlayer'
+import { LyricsOverlay } from './components/LyricsOverlay'
 
 const AlbumCollageView = lazy(() =>
   import('./components/AlbumCollageView').then((m) => ({ default: m.AlbumCollageView }))
@@ -55,6 +56,14 @@ export const App: React.FC = () => {
   const showQueueDrawer = useAppStore((s) => s.showQueueDrawer)
   const playlistPickerTrack = useAppStore((s) => s.playlistPickerTrack)
   const lyrics = useAppStore((s) => s.lyrics)
+  const lyricsPanelOpen = useAppStore((s) => s.lyricsPanelOpen)
+  const closeLyricsPanel = useAppStore((s) => s.closeLyricsPanel)
+  const currentTrack = useAppStore((s) => s.currentTrack)
+  const currentTime = useAppStore((s) => s.currentTime)
+  const duration = useAppStore((s) => s.duration)
+  const isPlaying = useAppStore((s) => s.isPlaying)
+  const playerPalette = useAppStore((s) => s.playerPalette)
+  const seekTo = useAppStore((s) => s.seekTo)
   const currentClip = useAppStore((s) => s.currentClip)
   const clipBackgroundEnabled = useAppStore((s) => s.settings.clipBackgroundEnabled !== false)
   const showLyricTranslation = useAppStore((s) => s.settings.showLyricTranslation)
@@ -334,7 +343,19 @@ export const App: React.FC = () => {
         }
         return
       }
+      if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        const state = useAppStore.getState()
+        if (state.currentTrack) {
+          e.preventDefault()
+          state.toggleLyricsPanel()
+        }
+        return
+      }
       if (e.key === 'Escape') {
+        if (lyricsPanelOpen) {
+          closeLyricsPanel()
+          return
+        }
         if (playlistPickerTrack) {
           closePlaylistPicker()
           return
@@ -378,7 +399,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     activeView,
+    closeLyricsPanel,
     closePlaylistPicker,
+    lyricsPanelOpen,
     closeSourceHub,
     goBack,
     isFullscreen,
@@ -647,6 +670,32 @@ export const App: React.FC = () => {
           <PlaylistTracksPickerModal />
           <TrackContextMenu />
         </>
+      )}
+
+      {!hibernated && lyricsPanelOpen && currentTrack && (
+        <div
+          className="lyrics-panel-layer"
+          role="dialog"
+          aria-modal="true"
+          aria-label={__t("Song lyrics")}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeLyricsPanel()
+          }}
+        >
+          <div className="lyrics-panel-sheet">
+            <LyricsOverlay
+              lines={lyrics}
+              currentTime={currentTime}
+              duration={duration}
+              isPlaying={isPlaying}
+              isDarkText={Boolean(playerPalette?.isDarkText)}
+              active={lyricsPanelOpen}
+              showTranslation={showLyricTranslation}
+              onSeek={seekTo}
+              onClose={closeLyricsPanel}
+            />
+          </div>
+        </div>
       )}
 
       {/* Update prompt */}

@@ -16,6 +16,7 @@ export const ArtistDetail: React.FC = () => {
   const isPlaying = useAppStore((s) => s.isPlaying)
 
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
@@ -197,18 +198,29 @@ export const ArtistDetail: React.FC = () => {
                   <>
                     <div className="artist-track-list">
                       {visibleTracks.map((track, idx) => {
-                        const isCur = currentTrack?.id === track.id
+                        const isCur =
+                          currentTrack?.id === track.id && currentTrack?.source === track.source
+                        const playOrToggle = () => {
+                          if (isCur) void togglePlayPause()
+                          else void playTrackList(hotTracks, idx, true)
+                        }
                         return (
                           <div
                             key={`${track.id}-${idx}`}
                             className={`artist-track-row ${isCur ? 'is-active' : ''}`}
-                            onClick={() => void playTrackList(hotTracks, idx, true)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                playOrToggle()
+                              }
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onClick={playOrToggle}
                             onContextMenu={(e) => {
                               e.preventDefault()
                               e.stopPropagation()
-                              openTrackMenu(track, e.clientX, e.clientY, () =>
-                                void playTrackList(hotTracks, idx, true)
-                              )
+                              openTrackMenu(track, e.clientX, e.clientY, playOrToggle)
                             }}
                           >
                             <span className="artist-track-rank">

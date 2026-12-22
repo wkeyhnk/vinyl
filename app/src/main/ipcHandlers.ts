@@ -1,6 +1,6 @@
 import { app, dialog, ipcMain, shell } from 'electron'
-import { existsSync, readFileSync, statSync } from 'fs'
-import { basename, dirname, join } from 'path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'fs'
+import { basename, dirname, extname, join } from 'path'
 import type {
   Album,
   AlbumShelfResult,
@@ -63,7 +63,10 @@ export function registerIpcHandlers(deps: {
   // Drop cached "lyrics not found" entries so improved match normalization can
   // re-query tracks that previously failed to find synced lyrics.
   try {
-    db.deleteJsonCacheMatching('lyrics-sync-v1::%', '%"status":"none"%')
+    db.deleteJsonCacheMatching('lyrics-sync-v1::%', '%')
+    // Negative results from older matching versions / transient provider timeouts
+    // must not hide lyrics for six hours after an update.
+    db.deleteJsonCacheMatching('lyrics-sync-v2::%', '%"status":"none"%')
   } catch {
     // ignore
   }
@@ -313,8 +316,8 @@ export function registerIpcHandlers(deps: {
       visibleAlbums,
       hiddenAlbums,
       singles,
-      totalCount: visibleAlbums.length + hiddenAlbums.length,
-      maxDefaultCount: visibleAlbums.length + hiddenAlbums.length
+      totalCount: visibleAlbums.length + hiddenAlbums.length + singles.length,
+      maxDefaultCount: visibleAlbums.length + hiddenAlbums.length + singles.length
     }
   }
 
@@ -327,16 +330,37 @@ export function registerIpcHandlers(deps: {
     maxDefaultCount: 0
   })
 
+  const providerPlaylistsCacheKey = (src: MusicSource) => `provider-playlists:v2:${src}`
+  const clearProviderPlaylistsCache = (src: MusicSource) => {
+    try {
+      db.deleteJsonCacheMatching(providerPlaylistsCacheKey(src), '%')
+      db.deleteJsonCacheMatching(`provider-playlists:v1:${src}`, '%')
+    } catch {
+      // ignore
+    }
+  }
+  const albumMatchText = (value: string) =>
+    String(value ?? '')
+      .toLowerCase()
+      .replace(/\b(feat|ft|featuring|deluxe|explicit|remastered|remaster|version)\b\.?/gi, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
   const readProviderPlaylists = async (src: MusicSource): Promise<Playlist[]> => {
-    const cacheKey = `provider-playlists:v1:${src}`
-    const cached = db.getJsonCache<Playlist[]>(cacheKey)?.value ?? []
+    const cacheKey = providerPlaylistsCacheKey(src)
+    const cachedHit = db.getJsonCache<{ at: number; items: Playlist[] }>(cacheKey)
+    const cached = Array.isArray(cachedHit?.value?.items) ? cachedHit!.value.items : []
     try {
       const fresh = await registry.get(src).getPlaylists()
-      if (fresh.length > 0) {
-        db.setJsonCache(cacheKey, fresh)
+      if (Array.isArray(fresh)) {
+        // An empty successful response is a real state (for example, after deleting
+        // the last playlist or switching to an empty account). Only use the cache
+        // when the provider actually failed.
+        db.setJsonCache(cacheKey, { at: Date.now(), items: fresh })
         return fresh
       }
-      return cached.length > 0 ? cached : fresh
+      return cached.map((p) => ({ ...p, extra: { ...(p.extra ?? {}), stale: '1' } }))
     } catch {
       return cached.map((p) => ({ ...p, extra: { ...(p.extra ?? {}), stale: '1' } }))
     }
@@ -438,9 +462,7 @@ export function registerIpcHandlers(deps: {
     if (source === 'all') {
       const connected = await getConnectedSources()
       const settled = await Promise.allSettled(
-        connected
-          .filter((src): src is MusicSource => src !== 'local')
-          .map((src) => registry.get(src).getExploreFeed?.(refreshSeed))
+        connected.map((src) => registry.get(src).getExploreFeed?.(refreshSeed))
       )
       const feeds = settled
         .filter(
@@ -532,13 +554,11 @@ export function registerIpcHandlers(deps: {
       if (source === 'all') {
         const connected = await getConnectedSources()
         const settled = await Promise.allSettled(
-          connected
-            .filter((src): src is MusicSource => src !== 'local')
-            .map(async (src) => {
+          connected.map(async (src) => {
               const provider = registry.get(src)
               if (!provider.getGuessYouLikeBatch) return [] as Track[]
               return provider.getGuessYouLikeBatch(excludeSongIds)
-            })
+          })
         )
         const lists: Track[][] = []
         for (const r of settled) {
@@ -568,7 +588,67 @@ export function registerIpcHandlers(deps: {
   )
   ipcMain.handle('library:getAlbumDetail', async (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
     if (source === 'all' || hintAlbum?.isMerged) {
-      if (hintAlbum?.tracks?.length) enqueueLyrics(hintAlbum.tracks)
+      if (hintAlbum?.tracks?.length) {
+        enqueueLyrics(hintAlbum.tracks)
+        return hintAlbum
+      }
+      if (!hintAlbum) return null
+      const disabled = getDisabledSources()
+      const connected = await getConnectedSources()
+      const hintSources = Array.from(
+        new Set<MusicSource>(
+          [...(hintAlbum.sources ?? []), hintAlbum.source].filter(
+            (src): src is MusicSource =>
+              typeof src === 'string' && (src as string) !== 'all' && !disabled.has(src)
+          )
+        )
+      )
+      const details: Album[] = []
+      for (const src of hintSources) {
+        // Only query sources that are actually connected; a stale merged hint should
+        // still resolve the source it originally came from.
+        if (!connected.includes(src) && src !== hintAlbum.source) continue
+        try {
+          if (src === hintAlbum.source) {
+            const detail = await registry.get(src).getAlbumDetail(albumId, hintAlbum)
+            if (detail) details.push(detail)
+          } else {
+            const want = albumMatchText(hintAlbum.title)
+            if (!want) continue
+            const sr = await registry.get(src).search(`${hintAlbum.title} ${hintAlbum.artist}`.trim())
+            const candidate = (sr.albums ?? []).find((a) => {
+              const got = albumMatchText(a.title)
+              return got && (got === want || got.includes(want) || want.includes(got))
+            })
+            if (candidate) {
+              const detail = await registry.get(src).getAlbumDetail(candidate.id, candidate)
+              if (detail) details.push(detail)
+            }
+          }
+        } catch {
+          // try the remaining contributors
+        }
+      }
+      if (details.length > 0) {
+        const merged = mergeAlbums(details.map((d) => ({ source: d.source, albums: [d] })))[0]
+        const hydrated: Album = {
+          ...hintAlbum,
+          ...merged,
+          id: hintAlbum.id,
+          source: hintAlbum.source,
+          title: hintAlbum.title,
+          artist: hintAlbum.artist,
+          coverUrl: hintAlbum.coverUrl ?? merged.coverUrl,
+          year: hintAlbum.year ?? merged.year,
+          trackCount: Math.max(hintAlbum.trackCount || 0, merged.trackCount || 0),
+          sources: hintAlbum.sources ?? merged.sources,
+          isMerged: true,
+          tracks: merged.tracks,
+          tracklistComplete: hintAlbum.tracklistComplete || merged.tracklistComplete
+        }
+        if (hydrated.tracks?.length) enqueueLyrics(hydrated.tracks)
+        return hydrated
+      }
       return hintAlbum ?? null
     }
     const album = await registry.get(source).getAlbumDetail(albumId, hintAlbum)
@@ -607,9 +687,10 @@ export function registerIpcHandlers(deps: {
       }
       const disabled = getDisabledSources()
       const connected = await getConnectedSources()
-      const sources = Array.from(new Set<MusicSource>([source, ...connected])).filter(
-        (src) => !disabled.has(src)
-      )
+      const requestedSource = (source as string) === 'all' ? null : (source as MusicSource)
+      const sources = Array.from(
+        new Set<MusicSource>([...(requestedSource ? [requestedSource] : []), ...connected])
+      ).filter((src) => (src as string) !== 'all' && !disabled.has(src))
       const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T | null> =>
         Promise.race([
           promise.catch(() => null),
@@ -618,7 +699,7 @@ export function registerIpcHandlers(deps: {
       const settled = await Promise.allSettled(
         sources.map((src) =>
           withTimeout(
-            registry.get(src).getArtistDetail(clean, src === source ? hintId : undefined),
+            registry.get(src).getArtistDetail(clean, src === requestedSource ? hintId : undefined),
             8000
           )
         )
@@ -633,7 +714,8 @@ export function registerIpcHandlers(deps: {
       const mergedAlbums = mergeAlbums(
         details.map((d) => ({ source: d.source as MusicSource, albums: (d.albums ?? []) as Album[] }))
       )
-      const primary = details.find((d) => d.source === source) ?? details[0]
+      const primary =
+        details.find((d) => d.source === requestedSource) ?? details[0]
       const withAvatar = details.find((d) => d.avatarUrl)
       const bio = details.map((d) => String(d.bio ?? '').trim()).filter(Boolean).sort((a, b) => b.length - a.length)[0] ?? ''
       const rawDetail: ArtistDetail = {
@@ -732,6 +814,20 @@ export function registerIpcHandlers(deps: {
   })
 
   // ---- Vinyl-owned cross-source playlists ----
+  const playlistCoverDir = () => join(app.getPath('userData'), 'playlist-covers')
+  const playlistCoverName = (playlistId: string, ext: string) => {
+    const safeId = playlistId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)
+    const version = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    return `${safeId}-${version}${ext}`
+  }
+  const removePlaylistCoverFile = (fileName?: string | null) => {
+    if (!fileName || /[\\/]|\.\./.test(fileName)) return
+    try {
+      unlinkSync(join(playlistCoverDir(), fileName))
+    } catch {
+      // ignore missing file
+    }
+  }
   ipcMain.handle('vinyl:listPlaylists', () => db.listVinylPlaylists())
   ipcMain.handle('vinyl:createPlaylist', (_e, title: string, track?: Track | null) => {
     const id = `vinyl-pl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
@@ -763,8 +859,46 @@ export function registerIpcHandlers(deps: {
     return { ok: true, synced: true }
   })
   ipcMain.handle('vinyl:deletePlaylist', (_e, playlistId: string) => {
+    const oldCover = db.getVinylPlaylistCoverFile(playlistId)
     db.deleteVinylPlaylist(playlistId)
+    removePlaylistCoverFile(oldCover)
     return { ok: true, synced: true }
+  })
+  ipcMain.handle('vinyl:setCover', async (_e, playlistId: string) => {
+    const playlist = db.getVinylPlaylist(playlistId)
+    if (!playlist || playlist.isFavoritesPlaylist) return null
+    const win = windowManager.getMainWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: tm('Choose playlist cover'),
+      properties: ['openFile'],
+      filters: [{ name: tm('Images'), extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+    }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || res.filePaths.length === 0) return null
+    const sourcePath = res.filePaths[0]
+    const ext = extname(sourcePath).toLowerCase()
+    if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) return null
+    try {
+      const info = statSync(sourcePath)
+      if (!info.isFile() || info.size > 12 * 1024 * 1024) return null
+    } catch {
+      return null
+    }
+    mkdirSync(playlistCoverDir(), { recursive: true })
+    const oldCover = db.getVinylPlaylistCoverFile(playlistId)
+    const fileName = playlistCoverName(playlistId, ext === '.jpeg' ? '.jpg' : ext)
+    copyFileSync(sourcePath, join(playlistCoverDir(), fileName))
+    if (oldCover && oldCover !== fileName) removePlaylistCoverFile(oldCover)
+    return db.setVinylPlaylistCover(playlistId, fileName)
+  })
+  ipcMain.handle('vinyl:removeCover', (_e, playlistId: string) => {
+    const oldCover = db.getVinylPlaylistCoverFile(playlistId)
+    const updated = db.setVinylPlaylistCover(playlistId, null)
+    removePlaylistCoverFile(oldCover)
+    return updated
+  })
+  ipcMain.handle('vinyl:setDescription', (_e, playlistId: string, description: string) => {
+    return db.setVinylPlaylistDescription(playlistId, String(description ?? ''))
   })
 
   ipcMain.handle('library:removeTrackFromPlaylist', async (_e, playlist: Playlist, track: Track) => {
@@ -966,7 +1100,22 @@ export function registerIpcHandlers(deps: {
     if (pending) return pending
     const task = (async (): Promise<StreamResolution> => {
       let res: StreamResolution
-      if (track.source !== 'local' && !track.source) {
+      // Local saved audio must work without contacting the provider. Previously only
+      // SoundCloud checked the audio cache before its API call, so cached tracks from
+      // other sources could not be replayed offline.
+      const savedAudio =
+        track.source !== 'local' && track.source
+          ? cache.getAudioPath(`audio-v2::${track.source}::${track.id}`)
+          : null
+      if (savedAudio) {
+        const ext = (savedAudio.fileName.split('.').pop() || 'mp3').toLowerCase()
+        res = {
+          url: `vinyl-local://audio-cache/${encodeURIComponent(savedAudio.fileName)}`,
+          actualQuality: 'high',
+          requestedQuality: quality,
+          format: ext === 'flac' ? 'flac' : ext === 'wav' ? 'wav' : ext === 'm4a' ? 'm4a' : 'mp3'
+        }
+      } else if (track.source !== 'local' && !track.source) {
         res = { url: '', actualQuality: quality, requestedQuality: quality }
       } else {
         // Resolve the native provider first so normal full streams start without
@@ -1043,7 +1192,7 @@ export function registerIpcHandlers(deps: {
   }
 
   const resolveSyncedLyrics = async (track: Track): Promise<LyricResult> => {
-    const legacyKey = `raw-lrc-v4::${track.source}::${track.id}`
+    const memKey = `lyrics-v2::${track.source}::${track.id}`
     if (track.source === 'local') {
       const localRes = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
       if (localRes.lines.length > 0) {
@@ -1052,14 +1201,15 @@ export function registerIpcHandlers(deps: {
         return cleanLocal
       }
     }
-    const mem = rawLyricsMemCache.get(legacyKey)
+    const mem = rawLyricsMemCache.get(memKey)
     if (mem && mem.lines.length > 0) {
       const cleanMem = sanitizeLyricResult(mem)
-      if (cleanMem.lines.length !== mem.lines.length) {
-        rawLyricsMemCache.set(legacyKey, cleanMem)
-        writeStoredLyrics(db, track, cleanMem)
+      if (cleanMem.lines.length === 0) {
+        rawLyricsMemCache.delete(memKey)
+      } else {
+        if (cleanMem.lines.length !== mem.lines.length) rawLyricsMemCache.set(memKey, cleanMem)
+        return cleanMem
       }
-      if (cleanMem.lines.length > 0) return cleanMem
     }
     const stored = readStoredLyrics(db, track)
     if (stored.status === 'ok' && stored.result) {
@@ -1070,22 +1220,6 @@ export function registerIpcHandlers(deps: {
       if (cleanStored.lines.length > 0) return cleanStored
     }
     if (stored.missFresh) return { lines: [], source: 'none' }
-
-    if (track.source !== 'local') {
-      const diskJson = cache.getLyric(legacyKey)
-      if (diskJson) {
-        try {
-          const parsed = sanitizeLyricResult(JSON.parse(diskJson) as LyricResult)
-          if (Array.isArray(parsed?.lines) && parsed.lines.length > 0) {
-            rememberRawLyrics(legacyKey, parsed)
-            writeStoredLyrics(db, track, parsed)
-            return parsed
-          }
-        } catch {
-          // ignore corrupted cache
-        }
-      }
-    }
 
     let base: LyricResult = { lines: [], source: 'none' }
     if (track.source !== 'local') {
@@ -1114,8 +1248,10 @@ export function registerIpcHandlers(deps: {
       }
     }
     base = sanitizeLyricResult(base)
+    // Do not store a long negative cache for a source error; only a successful empty
+    // answer is cached as "none". writeStoredLyrics handles both consistently.
     writeStoredLyrics(db, track, base)
-    if (base.lines.length > 0) rememberRawLyrics(legacyKey, base)
+    if (base.lines.length > 0) rawLyricsMemCache.set(memKey, base)
     return base
   }
 
@@ -1195,7 +1331,10 @@ export function registerIpcHandlers(deps: {
     } catch {
       // ignore
     }
-    enqueueLyrics(tracks, false)
+    const uniqueTracks = Array.from(
+      new Map(tracks.map((t) => [`${t.source}::${t.id}`, t])).values()
+    ).slice(0, 500)
+    enqueueLyrics(uniqueTracks, false)
   }
   setTimeout(() => {
     void warmLibraryLyrics()
@@ -1207,6 +1346,9 @@ export function registerIpcHandlers(deps: {
     if (isLocal) {
       base = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
       if (base.lines.length === 0) base = await resolveSyncedLyrics(track)
+    } else if (fastCacheOnly) {
+      const stored = readStoredLyrics(db, track)
+      base = stored.result ?? { lines: [], source: 'none' }
     } else {
       base = await resolveSyncedLyrics(track)
     }
@@ -1278,6 +1420,27 @@ export function registerIpcHandlers(deps: {
   // ---- Remote Cover Disk Caching (also enables CORS-free Canvas palette extraction) ----
   ipcMain.handle('cover:cacheRemote', async (_e, remoteUrl: string) => {
     if (!remoteUrl || remoteUrl.startsWith('vinyl-local://')) return remoteUrl
+    let parsed: URL
+    try {
+      parsed = new URL(remoteUrl)
+    } catch {
+      return remoteUrl
+    }
+    if (!['https:', 'http:'].includes(parsed.protocol)) return remoteUrl
+    const host = parsed.hostname.toLowerCase()
+    // Block loopback/link-local/metadata hosts from renderer-controlled URL fetches.
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host === '169.254.169.254' ||
+      host.endsWith('.localhost') ||
+      /^127\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^0\./.test(host)
+    ) {
+      return remoteUrl
+    }
     const hash = DiskCache.hashKey(remoteUrl)
     for (const ext of ['jpg', 'png', 'webp']) {
       const existing = cache.getCoverPath(`${hash}.${ext}`)
@@ -1286,16 +1449,24 @@ export function registerIpcHandlers(deps: {
       }
     }
     try {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 10000)
       const res = await fetch(remoteUrl, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
-        }
-      })
+        },
+        redirect: 'follow',
+        signal: controller.signal
+      }).finally(() => clearTimeout(timer))
       if (!res.ok) return remoteUrl
-      const contentType = res.headers.get('content-type') ?? ''
-      const ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg'
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+      if (!contentType.startsWith('image/')) return remoteUrl
+      const declared = Number(res.headers.get('content-length') ?? 0)
+      if (Number.isFinite(declared) && declared > 10 * 1024 * 1024) return remoteUrl
       const buf = Buffer.from(await res.arrayBuffer())
+      if (buf.length === 0 || buf.length > 10 * 1024 * 1024) return remoteUrl
+      const ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg'
       const fileName = cache.putCover(hash, buf, ext)
       return `vinyl-local://cover/${encodeURIComponent(fileName)}`
     } catch {
@@ -1393,7 +1564,9 @@ export function registerIpcHandlers(deps: {
     return provider.setToken(token)
   })
   ipcMain.handle('auth:logout', async (_e, source: OnlineSource) => {
-    return registry.getOnline(source).logout()
+    const result = await registry.getOnline(source).logout()
+    clearProviderPlaylistsCache(source)
+    return result
   })
   ipcMain.handle('customSource:getConfig', () => {
     return registry.custom.getConfig()
@@ -1424,6 +1597,8 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle('cache:stats', () => cache.getStats())
   ipcMain.handle('cache:clear', () => cache.clear())
+  ipcMain.handle('cache:clearAudio', () => cache.clearAudio())
+  ipcMain.handle('cache:clearMetadata', () => cache.clearCoversAndLyrics())
 
   // ---- Mini Widget & Desktop Lyrics Sync ----
   ipcMain.on('player:syncSnapshot', (_e, snapshot: PlayerSnapshot) => {

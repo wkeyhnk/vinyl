@@ -1,5 +1,5 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
-import React, { useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -7,10 +7,12 @@ import {
   Copy,
   Dices,
   Heart,
+  Image as ImageIcon,
   ListPlus,
   ListStart,
   Loader2,
   Lock,
+  Pause,
   Pencil,
   Play,
   Plus,
@@ -41,6 +43,8 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const currentTrack = useAppStore((s) => s.currentTrack)
   const currentMotionCoverUrl = useAppStore((s) => s.currentMotionCoverUrl)
   const isPlaying = useAppStore((s) => s.isPlaying)
+  const queue = useAppStore((s) => s.queue)
+  const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const backdropStyle: BackdropStyle = useAppStore((s) => s.settings.backdropStyle ?? 'liquid')
   const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
 
@@ -60,6 +64,9 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const renameSelectedPlaylist = useAppStore((s) => s.renameSelectedPlaylist)
   const deleteSelectedPlaylist = useAppStore((s) => s.deleteSelectedPlaylist)
   const copySelectedPlaylistToVinyl = useAppStore((s) => s.copySelectedPlaylistToVinyl)
+  const setSelectedPlaylistCover = useAppStore((s) => s.setSelectedPlaylistCover)
+  const removeSelectedPlaylistCover = useAppStore((s) => s.removeSelectedPlaylistCover)
+  const setSelectedPlaylistDescription = useAppStore((s) => s.setSelectedPlaylistDescription)
   const hideAlbumFromLibrary = useAppStore((s) => s.hideAlbumFromLibrary)
   const hidePlaylistFromLibrary = useAppStore((s) => s.hidePlaylistFromLibrary)
 
@@ -68,7 +75,15 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const [titleDraft, setTitleDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [playlistBusy, setPlaylistBusy] = useState(false)
+  const [editingDescription, setEditingDescription] = useState(false)
+  const [descriptionDraft, setDescriptionDraft] = useState('')
   const detailKey = activeView === 'playlistDetail' ? selectedPlaylist?.id : selectedAlbum?.id
+  useEffect(() => {
+    setEditingDescription(false)
+    setDescriptionDraft('')
+    setEditingTitle(false)
+    setConfirmDelete(false)
+  }, [detailKey])
   const [isReturningFromPlayer] = useState(() => transitionOrigin?.mode === 'flat')
 
   // Shared-element FLIP morph from either 3D shelf sleeve or flat VinylPlayer sleeve
@@ -169,6 +184,21 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const textColor = '#f5f8fc'
   const subTextColor = 'rgba(245, 248, 252, 0.78)'
 
+  const sameQueue =
+    tracks.length > 0 &&
+    queue.length === tracks.length &&
+    queue.every((t, i) => t.id === tracks[i].id && t.source === tracks[i].source)
+  const sameListPlaying = sameQueue && isPlaying
+
+  const handlePlayButton = () => {
+    if (tracks.length === 0) return
+    if (sameQueue) {
+      void togglePlayPause()
+      return
+    }
+    void playTrackList(tracks, 0, detailAutoOpenPlayer)
+  }
+
   const handleShufflePlay = () => {
     if (tracks.length === 0) return
     const shuffled = [...tracks].sort(() => Math.random() - 0.5)
@@ -204,6 +234,35 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                 : null
             }
           />
+          {isPlaylist && selectedPlaylist?.isVinylPlaylist && !selectedPlaylist.isFavoritesPlaylist && (
+            <div className="detail-cover-tools">
+              <button
+                type="button"
+                className="detail-cover-tool-btn"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void setSelectedPlaylistCover()
+                }}
+                title={__t("Choose a picture for this playlist")}
+              >
+                <ImageIcon size={14} />
+                {__t("Change cover")}
+              </button>
+              {selectedPlaylist.extra?.customCover && (
+                <button
+                  type="button"
+                  className="detail-cover-tool-btn"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void removeSelectedPlaylistCover()
+                  }}
+                  title={__t("Use the first track cover again")}
+                >
+                  {__t("Auto cover")}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Info + Play / Shuffle + Tracklist */}
@@ -312,6 +371,64 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                 {metaLine}
               </div>
             )}
+            {isPlaylist && selectedPlaylist?.isVinylPlaylist && !selectedPlaylist.isFavoritesPlaylist && (
+              <div className="playlist-description-block">
+                {editingDescription ? (
+                  <form
+                    className="playlist-description-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault()
+                      setPlaylistBusy(true)
+                      const ok = await setSelectedPlaylistDescription(descriptionDraft)
+                      setPlaylistBusy(false)
+                      if (ok) setEditingDescription(false)
+                    }}
+                  >
+                    <textarea
+                      autoFocus
+                      value={descriptionDraft}
+                      onChange={(e) => setDescriptionDraft(e.target.value)}
+                      maxLength={600}
+                      rows={3}
+                      placeholder={__t("Tell people what this playlist is about...")}
+                      aria-label={__t("Playlist description")}
+                    />
+                    <div className="playlist-description-actions">
+                      <button type="submit" disabled={playlistBusy} title={__t("Save")}>
+                        {playlistBusy ? <Loader2 size={14} className="spin-icon" /> : <Check size={14} />}
+                        {__t("Save")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDescription(false)
+                          setDescriptionDraft(selectedPlaylist.description ?? '')
+                        }}
+                      >
+                        {__t("Cancel")}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    {selectedPlaylist.description && (
+                      <p className="playlist-description-text">{selectedPlaylist.description}</p>
+                    )}
+                    <button
+                      type="button"
+                      className="playlist-description-edit-btn"
+                      onClick={() => {
+                        setDescriptionDraft(selectedPlaylist.description ?? '')
+                        setEditingDescription(true)
+                      }}
+                    >
+                      <Pencil size={12} />
+                      {selectedPlaylist.description ? __t("Edit description") : __t("Add description")}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
             {albumIncomplete && (
               <div className="album-incomplete-note">
                 {__t("This source does not provide the full track list. Showing the tracks available in your library.")}
@@ -322,11 +439,16 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
           <div className="detail-actions">
             <button
               className="detail-action-pill"
-              onClick={() => void playTrackList(tracks, 0, detailAutoOpenPlayer)}
+              onClick={handlePlayButton}
               disabled={tracks.length === 0}
             >
-              <Play size={15} fill="currentColor" />
-              {__t("Play")}</button>
+              {sameListPlaying ? (
+                <Pause size={15} fill="currentColor" />
+              ) : (
+                <Play size={15} fill="currentColor" />
+              )}
+              {sameListPlaying ? __t("Pause") : __t("Play")}
+            </button>
             <button
               className="detail-action-pill"
               onClick={handleShufflePlay}
@@ -473,12 +595,15 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                   <div
                     key={`${track.id}-${idx}`}
                     className={`track-row ${active ? 'playing' : ''}`}
-                    onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                    onClick={() => {
+                      if (active) void togglePlayPause()
+                      else void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       openTrackMenu(track, e.clientX, e.clientY, () =>
-                        void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                        active ? void togglePlayPause() : void playTrackList(tracks, idx, detailAutoOpenPlayer)
                       )
                     }}
                   >

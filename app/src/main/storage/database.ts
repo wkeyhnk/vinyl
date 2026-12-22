@@ -72,6 +72,7 @@ export class VinylDatabase {
   private readonly wasmPath?: string
   private persistTimer: NodeJS.Timeout | null = null
   private dirty = false
+  private recoveredFromBackup = false
 
   constructor(dbPath: string, wasmPath?: string) {
     this.dbPath = dbPath
@@ -102,6 +103,7 @@ export class VinylDatabase {
       try {
         const buf = readFileSync(candidate)
         if (buf.length === 0) continue
+        if (candidate.endsWith('.bak')) this.recoveredFromBackup = true
         return new SQL.Database(buf)
       } catch {
         // Try the next recovery copy.
@@ -221,6 +223,27 @@ export class VinylDatabase {
         created_at INTEGER NOT NULL
       );
     `)
+    // Lightweight forward-only column migrations for existing profiles.
+    const playlistColumns = new Set<string>()
+    const colStmt = this.db.prepare("PRAGMA table_info('vinyl_playlists')")
+    while (colStmt.step()) {
+      playlistColumns.add(String(colStmt.getAsObject().name ?? ''))
+    }
+    colStmt.free()
+    if (!playlistColumns.has('description')) {
+      try {
+        this.db.run('ALTER TABLE vinyl_playlists ADD COLUMN description TEXT')
+      } catch {
+        // ignore if another instance migrated it first
+      }
+    }
+    if (!playlistColumns.has('cover_file')) {
+      try {
+        this.db.run('ALTER TABLE vinyl_playlists ADD COLUMN cover_file TEXT')
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private schedulePersist(): void {
@@ -228,7 +251,11 @@ export class VinylDatabase {
     if (this.persistTimer) return
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
-      this.flushSync()
+      try {
+        this.flushSync()
+      } catch (err) {
+        console.error('[vinyl/database] deferred flush failed', err)
+      }
     }, 300)
   }
 
@@ -249,7 +276,7 @@ export class VinylDatabase {
     const tmpPath = `${this.dbPath}.tmp`
     writeFileSync(tmpPath, data)
     try {
-      if (existsSync(this.dbPath)) {
+      if (existsSync(this.dbPath) && !this.recoveredFromBackup) {
         try {
           copyFileSync(this.dbPath, `${this.dbPath}.bak`)
         } catch {
@@ -277,6 +304,7 @@ export class VinylDatabase {
       throw err
     }
     this.dirty = false
+    this.recoveredFromBackup = false
   }
 
   close(): void {
@@ -523,6 +551,64 @@ export class VinylDatabase {
     this.schedulePersist()
   }
 
+  renameLocalPlaylist(id: string, title: string): boolean {
+    const clean = title.trim().slice(0, 120)
+    if (!clean) return false
+    this.db.run('UPDATE local_playlists SET title = ? WHERE id = ?', [clean, id])
+    this.schedulePersist()
+    return true
+  }
+
+  private rewriteLocalPlaylistPositions(playlistId: string): void {
+    const stmt = this.db.prepare(
+      'SELECT track_id FROM local_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
+    )
+    stmt.bind([playlistId])
+    const ids: string[] = []
+    while (stmt.step()) ids.push(String(stmt.getAsObject().track_id))
+    stmt.free()
+    this.db.run('DELETE FROM local_playlist_tracks WHERE playlist_id = ?', [playlistId])
+    ids.forEach((trackId, idx) => {
+      this.db.run(
+        'INSERT INTO local_playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)',
+        [playlistId, trackId, idx]
+      )
+    })
+  }
+
+  removeTrackFromLocalPlaylist(playlistId: string, trackId: string): void {
+    this.db.run('DELETE FROM local_playlist_tracks WHERE playlist_id = ? AND track_id = ?', [
+      playlistId,
+      trackId
+    ])
+    this.rewriteLocalPlaylistPositions(playlistId)
+    this.schedulePersist()
+  }
+
+  moveTrackInLocalPlaylist(playlistId: string, fromIndex: number, toIndex: number): boolean {
+    const stmt = this.db.prepare(
+      'SELECT track_id FROM local_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC'
+    )
+    stmt.bind([playlistId])
+    const ids: string[] = []
+    while (stmt.step()) ids.push(String(stmt.getAsObject().track_id))
+    stmt.free()
+    if (fromIndex < 0 || fromIndex >= ids.length) return false
+    const target = Math.max(0, Math.min(ids.length - 1, toIndex))
+    if (fromIndex === target) return true
+    const [moved] = ids.splice(fromIndex, 1)
+    ids.splice(target, 0, moved)
+    this.db.run('DELETE FROM local_playlist_tracks WHERE playlist_id = ?', [playlistId])
+    ids.forEach((trackId, idx) => {
+      this.db.run(
+        'INSERT INTO local_playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)',
+        [playlistId, trackId, idx]
+      )
+    })
+    this.schedulePersist()
+    return true
+  }
+
   getLocalPlaylists(): LocalPlaylistRow[] {
     const stmt = this.db.prepare('SELECT * FROM local_playlists ORDER BY created_at DESC')
     const list: LocalPlaylistRow[] = []
@@ -689,6 +775,11 @@ export class VinylDatabase {
         count += 1
       }
       trackStmt.free()
+      const customCover = row.cover_file ? String(row.cover_file) : ''
+      const description = row.description != null ? String(row.description) : undefined
+      if (customCover) {
+        coverUrl = `vinyl-local://playlist-cover/${encodeURIComponent(customCover)}`
+      }
       out.push({
         id,
         source: 'local',
@@ -698,9 +789,13 @@ export class VinylDatabase {
         canEdit: true,
         title: id === FAVORITES_PLAYLIST_ID ? 'Favorites' : String(row.title),
         creator: 'Vinyl',
+        description: description?.trim() ? description : undefined,
         coverUrl,
         trackCount: count,
-        extra: { vinylPlaylist: '1' }
+        extra: {
+          vinylPlaylist: '1',
+          ...(customCover ? { customCover: '1' } : {})
+        }
       })
     }
     stmt.free()
@@ -746,6 +841,40 @@ export class VinylDatabase {
     this.db.run('UPDATE vinyl_playlists SET title = ?, updated_at = ? WHERE id = ?', [clean, Date.now(), id])
     this.persistNow()
     return this.getVinylPlaylist(id)
+  }
+
+  setVinylPlaylistDescription(id: string, description: string): Playlist | null {
+    const clean = String(description ?? '').trim().slice(0, 600)
+    this.db.run('UPDATE vinyl_playlists SET description = ?, updated_at = ? WHERE id = ?', [
+      clean || null,
+      Date.now(),
+      id
+    ])
+    this.persistNow()
+    return this.getVinylPlaylist(id)
+  }
+
+  setVinylPlaylistCover(id: string, coverFile: string | null): Playlist | null {
+    if (id === FAVORITES_PLAYLIST_ID) return this.getVinylPlaylist(id)
+    this.db.run('UPDATE vinyl_playlists SET cover_file = ?, updated_at = ? WHERE id = ?', [
+      coverFile || null,
+      Date.now(),
+      id
+    ])
+    this.persistNow()
+    return this.getVinylPlaylist(id)
+  }
+
+  getVinylPlaylistCoverFile(id: string): string | null {
+    const stmt = this.db.prepare('SELECT cover_file FROM vinyl_playlists WHERE id = ? LIMIT 1')
+    stmt.bind([id])
+    let value: string | null = null
+    if (stmt.step()) {
+      const row = stmt.getAsObject()
+      value = row.cover_file ? String(row.cover_file) : null
+    }
+    stmt.free()
+    return value
   }
 
   deleteVinylPlaylist(id: string): void {

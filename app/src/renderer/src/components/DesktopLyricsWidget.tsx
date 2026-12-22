@@ -86,12 +86,21 @@ export const DesktopLyricsWidget: React.FC = () => {
       const elapsed = s.isPlaying ? Math.max(0, (Date.now() - s.syncedAt) / 1000) : 0
       const baseTime = Math.min(s.duration > 0 ? s.duration : 99999, s.currentTime + elapsed)
       const totalOffset = (s.lyricSyncOffsetSec || 0) + (s.streamOffsetSec || 0) + (s.lyricOffsetSec || 0)
-      setClockSec(Math.max(0, baseTime + totalOffset))
-      raf = requestAnimationFrame(tick)
+      if (s.isPlaying) {
+        if (!document.hidden) setClockSec(Math.max(0, baseTime + totalOffset))
+        raf = requestAnimationFrame(tick)
+      }
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [])
+  }, [snapshot.isPlaying])
+
+  useEffect(() => {
+    const s = snapshot
+    const baseTime = Math.min(s.duration > 0 ? s.duration : 99999, s.currentTime)
+    const totalOffset = (s.lyricSyncOffsetSec || 0) + (s.streamOffsetSec || 0) + (s.lyricOffsetSec || 0)
+    setClockSec(Math.max(0, baseTime + totalOffset))
+  }, [snapshot])
 
   const settings = snapshot.settings ?? DEFAULT_DESKTOP_LYRICS
   const activeIdx = useMemo(

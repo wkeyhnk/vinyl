@@ -10,6 +10,13 @@ const QRC_WORD_RE = /([\s\S]*?)\((\d+),(\d+)\)/g
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/g
 const LETTER_OR_KANA_RE = /[A-Za-z\u3040-\u30ff\uac00-\ud7af]/g
 
+const CREDIT_LINE_RE =
+  /^(?:(?:\u4f5c\u8bcd|\u4f5c\u66f2|\u7f16\u66f2|\u5236\u4f5c\u4eba|\u6df7\u97f3|\u6bcd\u5e26|\u5409\u4ed6|\u8d1d\u65af|\u9f13|\u548c\u58f0|\u51fa\u54c1|\u76d1\u5236|\u5f55\u97f3|\u914d\u5531|producers?|writers?|composers?|lyricists?|lyrics?|samples?|mixed|mastered|produced by|written by|arranged by|arranger|vocals?|engineer(?:ed)?)\s*[:：;]|(?:produced|written|arranged|mixed|mastered|recorded|engineered|composed|directed)\s+by\s+\S)/i
+
+export function isCreditLyricLine(text: string): boolean {
+  return CREDIT_LINE_RE.test(String(text ?? '').trim())
+}
+
 function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&apos;|&#39;/g, "'")
@@ -37,6 +44,7 @@ function extractOffsetSec(raw: string): number {
     const m = OFFSET_TAG_RE.exec(line.trim())
     if (m) {
       const ms = Number(m[1])
+      // LRC [offset:+ms] delays lyrics: parsed timestamps move forward by offset.
       if (Number.isFinite(ms)) return ms / 1000
     }
   }
@@ -53,7 +61,7 @@ function parseEnhancedWords(content: string, offsetSec: number): { text: string;
   let m: RegExpExecArray | null
   while ((m = ENHANCED_WORD_TAG_RE.exec(content)) !== null) {
     matches.push({
-      time: Math.max(0, parseTimestamp(m[1], m[2], m[3]) - offsetSec),
+      time: Math.max(0, parseTimestamp(m[1], m[2], m[3]) + offsetSec),
       index: m.index,
       endIndex: m.index + m[0].length
     })
@@ -110,29 +118,41 @@ function attachTranslations(lines: LyricLine[], translationRaw?: string): void {
     const times: number[] = []
     let match: RegExpExecArray | null
     while ((match = TIME_TAG_RE.exec(trimmed)) !== null) {
-      times.push(Math.max(0, parseTimestamp(match[1], match[2], match[3]) - transOffset))
+      times.push(Math.max(0, parseTimestamp(match[1], match[2], match[3]) + transOffset))
     }
     if (times.length === 0) continue
     const content = decodeHtmlEntities(trimmed.replace(TIME_TAG_RE, '').trim())
-    if (!content || /^\/+$/.test(content)) continue
+    if (!content || /^\/+$/.test(content) || isCreditLyricLine(content)) continue
     for (const time of times) {
       transEntries.push({ time, text: content })
     }
   }
   if (transEntries.length === 0) return
 
+  // Match one-to-one within a tight window and never overwrite an inline
+  // bilingual translation or attach a translation to a credit line.
+  const used = new Set<number>()
   for (const line of lines) {
-    let best: { time: number; text: string } | null = null
+    if (line.translation?.trim() || isCreditLyricLine(line.text)) continue
+    let best = -1
     let bestDiff = 0.65
-    for (const t of transEntries) {
-      const diff = Math.abs(t.time - line.time)
+    for (let i = 0; i < transEntries.length; i++) {
+      if (used.has(i)) continue
+      const diff = Math.abs(transEntries[i].time - line.time)
       if (diff <= bestDiff) {
-        bestDiff = diff
-        best = t
+        // Prefer the earlier entry on an exact tie, otherwise the nearest one.
+        if (best === -1 || diff < bestDiff) {
+          bestDiff = diff
+          best = i
+        }
       }
     }
-    if (best && best.text !== line.text) {
-      line.translation = best.text
+    if (best >= 0) {
+      const text = transEntries[best].text
+      if (text && text !== line.text) {
+        line.translation = text
+        used.add(best)
+      }
     }
   }
 }
@@ -143,6 +163,7 @@ function attachTranslations(lines: LyricLine[], translationRaw?: string): void {
  */
 export function parseYrc(raw: string, translationRaw?: string): LyricLine[] {
   if (!raw || !raw.trim()) return []
+  const offsetSec = extractOffsetSec(raw)
   const lines: LyricLine[] = []
 
   for (const rawLine of raw.split(/\r?\n/)) {
@@ -161,7 +182,7 @@ export function parseYrc(raw: string, translationRaw?: string): LyricLine[] {
     let fullText = ''
     let wm: RegExpExecArray | null
     while ((wm = YRC_WORD_RE.exec(body)) !== null) {
-      const wStart = Number(wm[1]) / 1000
+      const wStart = Math.max(0, Number(wm[1]) / 1000 + offsetSec)
       const wDur = Math.max(0.03, Number(wm[2]) / 1000)
       const wText = decodeHtmlEntities(wm[3] ?? '')
       if (!wText) continue
@@ -172,7 +193,7 @@ export function parseYrc(raw: string, translationRaw?: string): LyricLine[] {
     const cleanText = fullText.trim()
     if (!cleanText) continue
 
-    const time = Math.max(0, lineStartMs / 1000)
+    const time = Math.max(0, lineStartMs / 1000 + offsetSec)
     const endTime = lineDurMs > 0 ? time + lineDurMs / 1000 : undefined
     lines.push({
       time,
@@ -216,7 +237,7 @@ export function parseQrc(rawXmlOrBody: string, translationRaw?: string): LyricLi
     let wm: RegExpExecArray | null
     while ((wm = QRC_WORD_RE.exec(body)) !== null) {
       const wText = decodeHtmlEntities(wm[1] ?? '')
-      const wStart = Math.max(0, Number(wm[2]) / 1000 - offsetSec)
+      const wStart = Math.max(0, Number(wm[2]) / 1000 + offsetSec)
       const wDur = Math.max(0.03, Number(wm[3]) / 1000)
       if (!wText) continue
       fullText += wText
@@ -226,7 +247,7 @@ export function parseQrc(rawXmlOrBody: string, translationRaw?: string): LyricLi
     const cleanText = fullText.trim()
     if (!cleanText) continue
 
-    const time = Math.max(0, lineStartMs / 1000 - offsetSec)
+    const time = Math.max(0, lineStartMs / 1000 + offsetSec)
     const endTime = lineDurMs > 0 ? time + lineDurMs / 1000 : undefined
     lines.push({
       time,
@@ -255,8 +276,8 @@ export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
     const times: number[] = []
     let match: RegExpExecArray | null
     while ((match = TIME_TAG_RE.exec(trimmed)) !== null) {
-      // Standard LRC [offset:+ms] shifts timestamps earlier (subtract offsetSec)
-      times.push(Math.max(0, parseTimestamp(match[1], match[2], match[3]) - mainOffsetSec))
+      // LRC [offset:+ms] delays lyrics: timestamps shift forward by offsetSec.
+      times.push(Math.max(0, parseTimestamp(match[1], match[2], match[3]) + mainOffsetSec))
     }
     if (times.length === 0) continue
 
@@ -277,21 +298,30 @@ export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
   mainEntries.sort((a, b) => a.time - b.time)
   blankStops.sort((a, b) => a - b)
 
-  const result: LyricLine[] = mainEntries.map((entry) => {
-    const line: LyricLine = { time: entry.time, text: entry.text }
-    if (entry.words) line.words = entry.words
-    return line
-  })
-
-  // Merge duplicate timestamps if second entry looks like inline bilingual line
   const merged: LyricLine[] = []
-  for (const item of result) {
+  for (const entry of mainEntries) {
+    const item: LyricLine = { time: entry.time, text: entry.text }
+    if (entry.words) item.words = entry.words
     const prev = merged[merged.length - 1]
-    if (prev && Math.abs(prev.time - item.time) < 0.05 && !prev.translation && prev.text !== item.text) {
-      prev.translation = item.text
-    } else {
+    if (prev && Math.abs(prev.time - item.time) < 0.05) {
+      // Duplicate tags of the exact same text collapse into one line.
+      if (prev.text === item.text && !prev.words && !item.words) continue
+      // Inline bilingual lyrics share a timestamp, but credit/metadata lines
+      // must stay separate so they are never promoted to a translation.
+      if (
+        !prev.translation &&
+        prev.text !== item.text &&
+        !isCreditLyricLine(prev.text) &&
+        !isCreditLyricLine(item.text)
+      ) {
+        prev.translation = item.text
+        continue
+      }
+      // Any other equal-timestamp line (credits, extra voices) stays separate.
       merged.push(item)
+      continue
     }
+    merged.push(item)
   }
 
   // Apply explicit blank-line vocal stop markers as endTime (prevents sweeping across instrumental breaks)
@@ -313,19 +343,48 @@ export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
   return merged
 }
 
+/** Returns the hard upper bound for a line's vocal sweep (next line, explicit end, or track end). */
+function getLineEndCap(lines: LyricLine[], idx: number, trackDuration: number): number {
+  const line = lines[idx]
+  let cap = Infinity
+  const next = lines[idx + 1]
+  if (next && Number.isFinite(next.time) && next.time > line.time) {
+    cap = Math.min(cap, next.time)
+  }
+  if (typeof line.endTime === 'number' && Number.isFinite(line.endTime) && line.endTime > line.time + 0.05) {
+    cap = Math.min(cap, line.endTime)
+  }
+  if (Number.isFinite(trackDuration) && trackDuration > line.time) {
+    cap = Math.min(cap, trackDuration)
+  }
+  return cap
+}
+
 /** Computes realistic vocal end timestamp for karaoke sweep when explicit endTime is absent */
 export function getLineVocalEndTime(lines: LyricLine[], idx: number, trackDuration: number): number {
   const line = lines[idx]
   if (!line) return 0
+  const cap = getLineEndCap(lines, idx, trackDuration)
+  const clampEnd = (value: number): number =>
+    Math.max(line.time, Math.min(value, Number.isFinite(cap) ? cap : value))
+
   if (line.words && line.words.length > 0) {
-    const last = line.words[line.words.length - 1]
-    return Math.max(line.time + 0.2, last.time + last.duration)
+    let lastWordEnd = line.time
+    for (const word of line.words) {
+      const end = word.time + word.duration
+      if (Number.isFinite(end) && end > lastWordEnd) lastWordEnd = end
+    }
+    return clampEnd(Math.max(line.time + 0.2, lastWordEnd))
   }
-  if (line.endTime && line.endTime > line.time + 0.12) {
-    return line.endTime
+  if (typeof line.endTime === 'number' && line.endTime > line.time + 0.12) {
+    return clampEnd(line.endTime)
   }
   const nextTime =
-    idx + 1 < lines.length ? lines[idx + 1].time : Math.max(trackDuration, line.time + 4.2)
+    idx + 1 < lines.length
+      ? lines[idx + 1].time
+      : Number.isFinite(trackDuration) && trackDuration > line.time
+        ? trackDuration
+        : line.time + 4.2
   const rawSpan = Math.max(0.45, nextTime - line.time)
 
   // Bound plain line-level LRC sweep to realistic vocal singing cadence so lines never lag behind during breaths/fills
@@ -335,7 +394,26 @@ export function getLineVocalEndTime(lines: LyricLine[], idx: number, trackDurati
     ? Math.max(1.5, line.text.trim().split(/\s+/).length * 0.4 + 0.45)
     : Math.max(1.5, nonSpaceLen * 0.3 + 0.45)
   const cappedSpan = rawSpan > estVocal * 1.25 ? Math.min(rawSpan * 0.9, estVocal * 1.16) : rawSpan * 0.94
-  return line.time + Math.max(0.45, cappedSpan)
+  return clampEnd(line.time + Math.max(0.45, cappedSpan))
+}
+
+/** Last lyric cue at or before `currentTime` (used to keep scroll position during instrumental gaps). */
+export function findPreviousLyricIndex(lines: LyricLine[], currentTime: number): number {
+  if (lines.length === 0) return -1
+  const leadTime = currentTime + 0.05
+  let lo = 0
+  let hi = lines.length - 1
+  let ans = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (lines[mid].time <= leadTime) {
+      ans = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return ans
 }
 
 export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {
@@ -355,6 +433,17 @@ export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): n
     } else {
       hi = mid - 1
     }
+  }
+  // After an explicit line end (blank stop / verbatim line duration), report no
+  // active line during an instrumental gap instead of freezing the previous line.
+  const active = lines[ans]
+  if (
+    typeof active.endTime === 'number' &&
+    Number.isFinite(active.endTime) &&
+    active.endTime > active.time &&
+    leadTime > active.endTime + 0.12
+  ) {
+    return -1
   }
   return ans
 }

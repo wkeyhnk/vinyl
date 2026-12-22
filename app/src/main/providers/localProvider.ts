@@ -284,10 +284,44 @@ export class LocalProvider implements MusicProvider {
   async getAlbumShelf(): Promise<AlbumShelfResult> {
     const tracks = this.ctx.db.getAllLocalTracks()
     const playCountMap = this.ctx.db.getPlayCountMap('local')
+    const albums = new Map<string, Album>()
+    for (const track of tracks) {
+      // Group by release id when available; compilation tracks often have different
+      // per-track artists but still belong to one album.
+      const key = track.albumId
+        ? `id::${track.albumId}`
+        : `meta::${track.albumTitle}::${track.artist}`
+      const existing = albums.get(key)
+      if (existing) {
+        existing.tracks!.push(track)
+        existing.trackCount = existing.tracks!.length
+        if (!existing.coverUrl && track.coverUrl) existing.coverUrl = track.coverUrl
+      } else {
+        albums.set(key, {
+          id: track.albumId || `local-album-${key}`,
+          source: 'local',
+          title: track.albumTitle || track.title,
+          artist: track.artist,
+          coverUrl: track.coverUrl,
+          year: track.year,
+          genre: track.genre,
+          trackCount: 1,
+          totalPlayCount: 0,
+          collectedTrackCount: 0,
+          tracklistComplete: true,
+          tracks: [track]
+        })
+      }
+    }
+    for (const album of albums.values()) {
+      const list = album.tracks ?? []
+      album.trackCount = list.length
+      album.isSingle = list.length === 1
+    }
     return buildRankedAlbumShelf({
       source: 'local',
-      collectedAlbums: [],
-      likedTracks: tracks,
+      collectedAlbums: Array.from(albums.values()),
+      likedTracks: [],
       playCountMap
     })
   }
@@ -395,13 +429,71 @@ export class LocalProvider implements MusicProvider {
     }
   }
 
+  async removeTrackFromPlaylist(playlist: Playlist, track: Track): Promise<PlaylistMutationResult> {
+    if (playlist.isLikedPlaylist || playlist.id === 'local-liked') {
+      const current = this.ctx.db.getLocalTrackById(track.id)
+      if (current?.liked) this.ctx.db.toggleLocalTrackLike(track.id)
+      this.ctx.emitLibraryChanged('local')
+      return { ok: true, synced: true }
+    }
+    if (!this.ctx.db.getLocalPlaylists().some((p) => p.id === playlist.id)) {
+      return { ok: false, synced: false, message: 'Плейлист не найден' }
+    }
+    this.ctx.db.removeTrackFromLocalPlaylist(playlist.id, track.id)
+    this.ctx.emitLibraryChanged('local')
+    return { ok: true, synced: true }
+  }
+
+  async moveTrackInPlaylist(
+    playlist: Playlist,
+    track: Track,
+    direction: -1 | 1
+  ): Promise<PlaylistMutationResult> {
+    if (playlist.isLikedPlaylist || playlist.id === 'local-liked') {
+      return { ok: false, synced: false, message: 'Порядок любимых локальных треков меняется в очереди' }
+    }
+    const row = this.ctx.db.getLocalPlaylists().find((p) => p.id === playlist.id)
+    if (!row) return { ok: false, synced: false, message: 'Плейлист не найден' }
+    const from = row.trackIds.indexOf(track.id)
+    const to = from + direction
+    if (from < 0 || to < 0 || to >= row.trackIds.length) return { ok: true, synced: true }
+    this.ctx.db.moveTrackInLocalPlaylist(playlist.id, from, to)
+    this.ctx.emitLibraryChanged('local')
+    return { ok: true, synced: true }
+  }
+
+  async renamePlaylist(playlist: Playlist, title: string): Promise<PlaylistMutationResult> {
+    if (playlist.isLikedPlaylist || playlist.id === 'local-liked') {
+      return { ok: false, synced: false, message: 'Этот плейлист нельзя переименовать' }
+    }
+    const ok = this.ctx.db.renameLocalPlaylist(playlist.id, title)
+    if (!ok) return { ok: false, synced: false, message: 'Введите название плейлиста' }
+    this.ctx.emitLibraryChanged('local')
+    return { ok: true, synced: true }
+  }
+
+  async deletePlaylist(playlist: Playlist): Promise<PlaylistMutationResult> {
+    if (playlist.isLikedPlaylist || playlist.id === 'local-liked') {
+      return { ok: false, synced: false, message: 'Этот плейлист нельзя удалить' }
+    }
+    this.ctx.db.deleteLocalPlaylist(playlist.id)
+    this.ctx.emitLibraryChanged('local')
+    return { ok: true, synced: true }
+  }
+
   async getAlbumDetail(albumId: string): Promise<Album | null> {
     const shelf = await this.getAlbumShelf()
-    const all = [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
+    const all = [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]
     return all.find((a) => a.id === albumId) ?? null
   }
 
   async getPlaylistTracks(playlistId: string): Promise<Track[]> {
+    if (playlistId.startsWith('local-smart-')) {
+      const artist = playlistId.slice('local-smart-'.length).toLowerCase()
+      return this.ctx.db
+        .getAllLocalTracks()
+        .filter((t) => splitPrimaryArtists(t.artist).some((a) => a.toLowerCase() === artist))
+    }
     const playlists = await this.getPlaylists()
     return playlists.find((p) => p.id === playlistId)?.tracks ?? []
   }
@@ -411,7 +503,7 @@ export class LocalProvider implements MusicProvider {
     if (!q) return { source: 'local', keyword, albums: [], tracks: [], playlists: [] }
 
     const shelf = await this.getAlbumShelf()
-    const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
+    const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]
     const allTracks = this.ctx.db.getAllLocalTracks()
     const allPlaylists = await this.getPlaylists()
 
@@ -457,7 +549,11 @@ export class LocalProvider implements MusicProvider {
     const isLossless = ext === 'flac' || ext === 'wav'
     return {
       url: `vinyl-local://audio/${encodeURIComponent(track.id)}`,
-      actualQuality: isLossless ? 'lossless' : requestedQuality,
+      actualQuality: isLossless
+        ? requestedQuality
+        : requestedQuality === 'standard'
+          ? 'standard'
+          : 'high',
       requestedQuality,
       format: ext
     }
@@ -523,7 +619,7 @@ export class LocalProvider implements MusicProvider {
       .sort((a, b) => (b.playCount ?? 0) - (a.playCount ?? 0))
 
     const shelf = await this.getAlbumShelf()
-    const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
+    const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]
     const matchedAlbums = allAlbums
       .filter((a) => a.artist.toLowerCase().includes(norm))
       .sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
@@ -598,6 +694,7 @@ export class LocalProvider implements MusicProvider {
         creator: tm('Intelligent music library organization'),
         coverUrl: tracks.find((t) => t.coverUrl)?.coverUrl,
         trackCount: tracks.length,
+        canEdit: false,
         tracks
       }))
 

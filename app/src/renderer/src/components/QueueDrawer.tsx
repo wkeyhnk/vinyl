@@ -59,13 +59,16 @@ export const QueueDrawer: React.FC = () => {
   const queueIndex = useAppStore((s) => s.queueIndex)
   const setShowQueueDrawer = useAppStore((s) => s.setShowQueueDrawer)
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const togglePlayPause = useAppStore((s) => s.togglePlayPause)
+  const currentTrack = useAppStore((s) => s.currentTrack)
   const reorderQueue = useAppStore((s) => s.reorderQueue)
   const removeQueueTrackAt = useAppStore((s) => s.removeQueueTrackAt)
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const closeTrackMenu = useAppStore((s) => s.closeTrackMenu)
   const shuffle = useAppStore((s) => s.shuffle)
   const repeatMode = useAppStore((s) => s.repeatMode)
-  const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
+  const toggleShuffle = useAppStore((s) => s.toggleShuffle)
+  const cycleRepeatMode = useAppStore((s) => s.cycleRepeatMode)
 
   const [mounted, setMounted] = useState(show)
   const [visible, setVisible] = useState(false)
@@ -351,6 +354,8 @@ export const QueueDrawer: React.FC = () => {
   const handleRemove = (e: React.MouseEvent, idx: number) => {
     e.stopPropagation()
     if (removing.has(idx)) return
+    const snapshotTrack = useAppStore.getState().queue[idx]
+    const snapshotKey = snapshotTrack ? trackKey(snapshotTrack) : ''
     setRemoving((prev) => new Set(prev).add(idx))
     window.setTimeout(() => {
       // Snapshot the collapsed layout so the follow-up FLIP only animates the
@@ -363,7 +368,12 @@ export const QueueDrawer: React.FC = () => {
         })
         positionsRef.current = snapshot
       }
-      removeQueueTrackAt(idx)
+      const liveQueue = useAppStore.getState().queue
+      const liveIdx = snapshotKey
+        ? liveQueue.findIndex((track) => trackKey(track) === snapshotKey)
+        : -1
+      const targetIdx = liveIdx >= 0 ? liveIdx : Math.min(idx, Math.max(0, liveQueue.length - 1))
+      if (liveQueue.length > 0) removeQueueTrackAt(targetIdx)
       setRemoving((prev) => {
         const next = new Set(prev)
         next.delete(idx)
@@ -462,9 +472,18 @@ export const QueueDrawer: React.FC = () => {
       dragging,
       onPointerDown: handlePointerDown,
       onRemove: handleRemove,
-      onPlay: (i: number) => void playTrackList(queue, i, false),
+      onPlay: (i: number) => {
+        const t = queue[i]
+        const cur = useAppStore.getState().currentTrack
+        if (t && cur && t.id === cur.id && t.source === cur.source) void togglePlayPause()
+        else void playTrackList(queue, i, false)
+      },
       onContextMenu: (t: Track, x: number, y: number, i: number) =>
-        openTrackMenu(t, x, y, () => void playTrackList(queue, i, false))
+        openTrackMenu(t, x, y, () => {
+          const cur = useAppStore.getState().currentTrack
+          if (cur && t.id === cur.id && t.source === cur.source) void togglePlayPause()
+          else void playTrackList(queue, i, false)
+        })
     }
   }
 
@@ -500,28 +519,30 @@ export const QueueDrawer: React.FC = () => {
           <div className="queue-drawer-header-actions">
             <button
               type="button"
-              className={`queue-mode-btn ${shuffle || repeatMode !== 'off' ? 'active' : ''} ${
-                repeatMode === 'one' && !shuffle ? 'is-one' : ''
-              }`}
-              onClick={() => cyclePlaybackMode()}
-              title={
-                shuffle
-                  ? __t("Shuffle (click to cycle through the list)")
-                  : repeatMode === 'one'
-                    ? __t("Single loop (click to switch to random play)")
-                    : repeatMode === 'all'
-                      ? __t("List loop (click to switch single loop)")
-                      : __t("Play sequentially (click to switch list loop)")
-              }
-              aria-label={__t("Playback mode")}
+              className={`queue-mode-btn ${shuffle ? 'active' : ''}`}
+              onClick={() => toggleShuffle()}
+              title={shuffle ? __t("Shuffle is on") : __t("Shuffle")}
+              aria-label={__t("Shuffle")}
+              aria-pressed={shuffle}
             >
-              {shuffle ? (
-                <Shuffle size={15} />
-              ) : repeatMode === 'one' ? (
-                <Repeat1 size={15} />
-              ) : (
-                <Repeat size={15} />
-              )}
+              <Shuffle size={15} />
+            </button>
+            <button
+              type="button"
+              className={`queue-mode-btn ${repeatMode !== 'off' ? 'active' : ''} ${
+                repeatMode === 'one' ? 'is-one' : ''
+              }`}
+              onClick={() => cycleRepeatMode()}
+              title={
+                repeatMode === 'off'
+                  ? __t("Repeat is off")
+                  : repeatMode === 'all'
+                    ? __t("Repeat all")
+                    : __t("Repeat one track")
+              }
+              aria-label={__t("Repeat")}
+            >
+              {repeatMode === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
             </button>
             <button
               className="glass-circle-btn queue-close-btn"
@@ -534,7 +555,31 @@ export const QueueDrawer: React.FC = () => {
         </div>
 
         {queue.length === 0 ? (
-          <div className="queue-drawer-empty">{__t("Play queue is empty")}</div>
+          <div className="queue-drawer-empty">
+            <p>{__t("Play queue is empty")}</p>
+            <div className="queue-drawer-empty-actions">
+              <button
+                type="button"
+                className="queue-drawer-empty-btn"
+                onClick={() => {
+                  setShowQueueDrawer(false)
+                  useAppStore.getState().goToShelf()
+                }}
+              >
+                {__t("Open library")}
+              </button>
+              <button
+                type="button"
+                className="queue-drawer-empty-btn primary"
+                onClick={() => {
+                  setShowQueueDrawer(false)
+                  useAppStore.getState().openSearchView()
+                }}
+              >
+                {__t("Find music")}
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="queue-drawer-list" ref={listRef}>
             {dragging && drag ? (

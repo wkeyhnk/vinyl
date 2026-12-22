@@ -204,14 +204,17 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       const body = new URLSearchParams(
         Object.entries(form).map(([k, v]) => [k, String(v)] as [string, string])
       ).toString()
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 15000)
       const res = await fetch(`${API}${path}`, {
         method: 'POST',
         headers: {
           ...this.headers(),
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        body
-      })
+        body,
+        signal: controller.signal
+      }).finally(() => clearTimeout(timer))
       if (!res.ok) return null
       const text = await res.text().catch(() => '')
       if (!text) return { result: 'ok' }
@@ -283,23 +286,38 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     return null
   }
 
-  private async resolveAccount(): Promise<{ uid: string; name: string; avatar?: string } | null> {
-    if (!this.token()) return null
-    if (this.accountCache) return this.accountCache
+  private async checkAccountStatus(): Promise<{
+    account: { uid: string; name: string; avatar?: string } | null
+    rejected: boolean
+    transient: boolean
+  }> {
+    if (!this.token()) return { account: null, rejected: false, transient: false }
+    if (this.accountCache) return { account: this.accountCache, rejected: false, transient: false }
+    let res: Response
     try {
-      const res = await this.api('/account/status')
-      const account = res?.result?.account ?? res?.result?.user ?? res?.result
-      const uid = String(account?.uid ?? account?.id ?? account?.login ?? '')
-      if (!uid) return null
-      this.accountCache = {
-        uid,
-        name: String(account?.displayName ?? account?.login ?? account?.fullName ?? 'Yandex Music'),
-        avatar: coverUrl(account?.avatarUrl)
-      }
-      return this.accountCache
+      res = await fetchWithTimeout(`${API}/account/status`, { headers: this.headers() }, 15000)
     } catch {
-      return null
+      return { account: null, rejected: false, transient: true }
     }
+    if (res.status === 401 || res.status === 403) {
+      return { account: null, rejected: true, transient: false }
+    }
+    if (!res.ok) return { account: null, rejected: false, transient: true }
+    const body = (await res.json().catch(() => null)) as any
+    const account = body?.result?.account ?? body?.result?.user ?? body?.result
+    const uid = String(account?.uid ?? account?.id ?? account?.login ?? '')
+    if (!uid) return { account: null, rejected: false, transient: true }
+    const resolved = {
+      uid,
+      name: String(account?.displayName ?? account?.login ?? account?.fullName ?? 'Yandex Music'),
+      avatar: coverUrl(account?.avatarUrl)
+    }
+    this.accountCache = resolved
+    return { account: resolved, rejected: false, transient: false }
+  }
+
+  private async resolveAccount(): Promise<{ uid: string; name: string; avatar?: string } | null> {
+    return (await this.checkAccountStatus()).account
   }
 
   async setToken(token: string): Promise<AuthStatus> {
@@ -320,23 +338,36 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       loginMethod: 'token',
       updatedAt: now
     })
-    const account = await this.resolveAccount()
+    const check = await this.checkAccountStatus()
+    const account = check.account
+    if (!account && check.rejected) {
+      // Only a confirmed 401/403 invalidates a token. A timeout or 5xx must not log
+      // the user out or erase a valid token from the vault.
+      this.accountCache = null
+      this.ctx.vault.delete('yandex')
+      return {
+        source: 'yandex',
+        loggedIn: false,
+        loginMethod: 'token',
+        updatedAt: now
+      }
+    }
     if (account) {
       profile.userId = account.uid
       profile.nickname = account.name
       if (account.avatar) (profile as { avatarUrl?: string }).avatarUrl = account.avatar
-      this.ctx.vault.set({
-        source: 'yandex',
-        cookie: '',
-        token: clean,
-        profile: { ...profile, avatarUrl: account.avatar },
-        loginMethod: 'token',
-        updatedAt: now
-      })
     }
+    this.ctx.vault.set({
+      source: 'yandex',
+      cookie: '',
+      token: clean,
+      profile: { ...profile, avatarUrl: account?.avatar },
+      loginMethod: 'token',
+      updatedAt: now
+    })
     return {
       source: 'yandex',
-      loggedIn: true,
+      loggedIn: Boolean(account) || check.transient,
       profile: { ...profile, ...(account?.avatar ? { avatarUrl: account.avatar } : {}) },
       loginMethod: 'token',
       updatedAt: now
@@ -420,16 +451,26 @@ export class YandexMusicProvider implements OnlineMusicProvider {
 
   async getAuthStatus(): Promise<AuthStatus> {
     const cred = this.ctx.vault.get('yandex')
-    const connected = Boolean(cred?.token)
-    const account = connected ? await this.resolveAccount() : null
+    if (!cred?.token) {
+      return { source: 'yandex', loggedIn: false, loginMethod: 'anonymous', updatedAt: Date.now() }
+    }
+    const check = await this.checkAccountStatus()
+    const account = check.account
+    if (!account) {
+      return {
+        source: 'yandex',
+        loggedIn: check.transient,
+        profile: cred.profile ?? { userId: 'yandex', nickname: 'Yandex Music' },
+        loginMethod: cred.loginMethod ?? 'token',
+        updatedAt: cred.updatedAt
+      }
+    }
     return {
       source: 'yandex',
-      loggedIn: Boolean(cred && (connected || cred.loginMethod === 'anonymous')),
-      profile: account
-        ? { userId: account.uid, nickname: account.name, avatarUrl: account.avatar }
-        : cred?.profile ?? { userId: 'yandex', nickname: 'Yandex Music' },
-      loginMethod: cred?.loginMethod ?? 'token',
-      updatedAt: cred?.updatedAt
+      loggedIn: true,
+      profile: { userId: account.uid, nickname: account.name, avatarUrl: account.avatar },
+      loginMethod: cred.loginMethod ?? 'token',
+      updatedAt: cred.updatedAt
     }
   }
 
@@ -516,7 +557,14 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     }
 
     if (tracks.length === 0) {
-      throw new Error('Yandex Music albums are temporarily unavailable')
+      return {
+        source: 'yandex',
+        visibleAlbums: [],
+        hiddenAlbums: [],
+        singles: [],
+        totalCount: 0,
+        maxDefaultCount: 0
+      }
     }
 
     // Group the library tracks into release buckets, then replace every bucket with the
@@ -803,9 +851,14 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Не удалось разобрать ссылку потока Яндекс Музыки' }
     }
     const direct = `https://${host}/get-mp3/${encodeURIComponent(s)}/${encodeURIComponent(ts)}${path}`
-    const proxy = streamProxy.register(direct, { 'User-Agent': UA }, 'audio/mpeg', `audio::yandex::${track.id}`)
     const codec = String(best?.codec ?? '').toLowerCase()
     const isPreview = Boolean(best?.preview)
+    const proxy = streamProxy.register(
+      direct,
+      { 'User-Agent': UA },
+      'audio/mpeg',
+      isPreview ? undefined : `audio-v2::yandex::${track.id}`
+    )
     return {
       url: proxy,
       actualQuality: codec === 'flac' ? 'lossless' : Number(best?.bitrateInKbps ?? 0) >= 256 ? 'high' : 'standard',

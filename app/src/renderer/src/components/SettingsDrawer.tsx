@@ -93,13 +93,29 @@ export const SettingsDrawer: React.FC = () => {
   const [mounted, setMounted] = useState(show)
   const [visible, setVisible] = useState(false)
   const materialSaveTimerRef = useRef<number | null>(null)
+  const pendingMaterialPatchRef = useRef<Record<string, unknown> | null>(null)
+
+  const flushMaterialPatch = () => {
+    if (materialSaveTimerRef.current) {
+      window.clearTimeout(materialSaveTimerRef.current)
+      materialSaveTimerRef.current = null
+    }
+    const pending = pendingMaterialPatchRef.current
+    pendingMaterialPatchRef.current = null
+    if (pending) void updateSettings(pending as never)
+  }
 
   useEffect(() => {
     return () => {
       if (materialSaveTimerRef.current) {
         window.clearTimeout(materialSaveTimerRef.current)
+        materialSaveTimerRef.current = null
       }
+      const pending = pendingMaterialPatchRef.current
+      pendingMaterialPatchRef.current = null
+      if (pending) void updateSettings(pending as never)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -110,6 +126,7 @@ export const SettingsDrawer: React.FC = () => {
       })
       return () => cancelAnimationFrame(raf1)
     } else {
+      flushMaterialPatch()
       setVisible(false)
       const timer = setTimeout(() => setMounted(false), 320)
       return () => clearTimeout(timer)
@@ -187,9 +204,16 @@ export const SettingsDrawer: React.FC = () => {
 
   const handleClearCache = async () => {
     if (!window.vinylAPI) return
-    const next = await window.vinylAPI.clearCache()
+    const next = await window.vinylAPI.clearMetadataCache()
     setCacheStats(next)
-    showToast(__t("Cover and lyrics cache cleared"))
+    showToast(__t("Saved covers and lyrics cleared"))
+  }
+
+  const handleClearAudioCache = async () => {
+    if (!window.vinylAPI) return
+    const next = await window.vinylAPI.clearAudioCache()
+    setCacheStats(next)
+    showToast(__t("Saved music cleared"))
   }
 
   return (
@@ -348,12 +372,16 @@ export const SettingsDrawer: React.FC = () => {
                 materialSaveTimerRef.current = null
               }
               if (immediatePersist) {
+                pendingMaterialPatchRef.current = null
                 void updateSettings(patch)
               } else {
+                pendingMaterialPatchRef.current = patch
                 previewSettings(patch)
                 materialSaveTimerRef.current = window.setTimeout(() => {
                   materialSaveTimerRef.current = null
-                  void updateSettings(patch)
+                  const pending = pendingMaterialPatchRef.current
+                  pendingMaterialPatchRef.current = null
+                  if (pending) void updateSettings(pending as never)
                 }, 140)
               }
             }
@@ -365,12 +393,16 @@ export const SettingsDrawer: React.FC = () => {
                 materialSaveTimerRef.current = null
               }
               if (immediatePersist) {
+                pendingMaterialPatchRef.current = null
                 void updateSettings(patch)
               } else {
+                pendingMaterialPatchRef.current = patch
                 previewSettings(patch)
                 materialSaveTimerRef.current = window.setTimeout(() => {
                   materialSaveTimerRef.current = null
-                  void updateSettings(patch)
+                  const pending = pendingMaterialPatchRef.current
+                  pendingMaterialPatchRef.current = null
+                  if (pending) void updateSettings(pending as never)
                 }, 140)
               }
             }
@@ -1146,21 +1178,30 @@ export const SettingsDrawer: React.FC = () => {
 
           <div className="settings-list-card">
             <div style={{ fontSize: 12 }}>
-              <div>{__t("Cover and lyrics local cache")}</div>
+              <div>{__t("Saved data")}</div>
               <div className="settings-sub-meta" style={{ marginTop: 2 }}>
                 {cacheStats
-                  ? `${__tTpl("{0} covers · {1} lyrics · {2}", [cacheStats.coverCount, cacheStats.lyricCount, formatBytes(cacheStats.totalBytes)])}${
-                      cacheStats.audioCount ? ` · ${cacheStats.audioCount} ${__t("audio")}` : ''
-                    }`
+                  ? `${__t("Covers")}: ${cacheStats.coverCount} · ${__t("Lyrics")}: ${cacheStats.lyricCount} · ${__t("Saved music")}: ${cacheStats.audioCount} (${formatBytes(cacheStats.audioBytes ?? 0)}) · ${__t("Total")}: ${formatBytes(cacheStats.totalBytes)}`
                   : __t("Statistical...")}
               </div>
             </div>
-            <button
-              className="secondary-pill-btn"
-              style={{ padding: '6px 12px', fontSize: 12 }}
-              onClick={() => void handleClearCache()}
-            >
-              {__t("Clear cache")}</button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button
+                className="secondary-pill-btn"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={() => void handleClearAudioCache()}
+                disabled={!cacheStats?.audioCount}
+              >
+                {__t("Clear saved music")}
+              </button>
+              <button
+                className="secondary-pill-btn"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={() => void handleClearCache()}
+              >
+                {__t("Clear covers and lyrics")}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1216,9 +1257,13 @@ export const SettingsDrawer: React.FC = () => {
                 className={`settings-opt-chip ${proxyModeDraft === mode ? 'active' : ''}`}
                 onClick={() => {
                   setProxyModeDraft(mode)
-                  setProxyUrlError(null)
                   setProxyStatus(null)
-                  void updateSettings({ networkProxyMode: mode })
+                  if (mode === 'manual') {
+                    if (validateProxyDraft()) void saveProxyDraft()
+                  } else {
+                    setProxyUrlError(null)
+                    void updateSettings({ networkProxyMode: mode })
+                  }
                 }}
               >
                 {label}
