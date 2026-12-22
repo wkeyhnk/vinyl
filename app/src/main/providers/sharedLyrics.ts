@@ -20,7 +20,6 @@ function normalizeText(value: string): string {
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
-    // drop version/edition/credit noise without dropping remix/live meaning
     .replace(/\b(feat|ft|featuring|prod|remastered|remaster|explicit|clean|version|official|video|audio|lyrics?|hd|hq)\b\.?/gi, ' ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -34,9 +33,15 @@ function primaryArtist(artist: string): string {
   )
 }
 
-function searchTitle(track: Track): string {
-  let title = String(track.title ?? '').trim()
-  title = title
+function splitArtistList(value: string): string[] {
+  return String(value ?? '')
+    .split(/\s*(?:,|&|\/|、|\bx\b|\band\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b)\s*/i)
+    .map((s) => s.replace(/[()[\]]/g, '').trim())
+    .filter((s) => s.length >= 2 && s.length <= 80)
+}
+
+function stripOfficialSuffixes(title: string): string {
+  return String(title ?? '')
     .replace(/\((?:official\s+)?(?:music\s+)?video\)/gi, '')
     .replace(/\[(?:official\s+)?(?:music\s+)?video\]/gi, '')
     .replace(/\((?:official\s+)?(?:lyrics?|audio)(?:\s+video)?\)/gi, '')
@@ -44,10 +49,82 @@ function searchTitle(track: Track): string {
     .replace(/\s*[-–—|]\s*(?:official\s+)?(?:music\s+)?video\s*$/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
-  const artistNorm = primaryArtist(track.artist)
-  const prefixed = title.match(/^(.{1,80}?)\s+[-–—]\s+(.+)$/)
-  if (prefixed && normalizeText(prefixed[1]) === artistNorm) title = prefixed[2].trim()
-  return title || String(track.title ?? '').trim()
+}
+
+function stripFeatBrackets(title: string): string {
+  return String(title ?? '')
+    .replace(/[\(\[]\s*(?:feat|ft|with|prod|produced by|written by)[^\)\]]*[\)\]]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+interface QueryPlan {
+  title: string
+  artist: string
+  titles: string[]
+  artists: string[]
+  normTitles: string[]
+  normArtists: string[]
+}
+
+function buildQueryPlan(track: Track): QueryPlan {
+  const rawTitle = stripOfficialSuffixes(track.title || '')
+  const segments = rawTitle
+    .split(/\s+[-–—]\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const lastSegment = segments.length > 1 ? segments[segments.length - 1] : rawTitle
+  const titlesRaw: string[] = []
+  const addTitle = (value: string) => {
+    const clean = stripOfficialSuffixes(value)
+    if (clean && !titlesRaw.some((t) => t.toLowerCase() === clean.toLowerCase())) titlesRaw.push(clean)
+  }
+  addTitle(stripFeatBrackets(lastSegment))
+  addTitle(stripFeatBrackets(rawTitle))
+  addTitle(lastSegment)
+  if (segments.length > 1) addTitle(rawTitle)
+
+  const artistsRaw: string[] = []
+  const addArtist = (value: string) => {
+    const clean = value.trim()
+    if (!clean || clean.length < 2) return
+    if (!artistsRaw.some((a) => a.toLowerCase() === clean.toLowerCase())) artistsRaw.push(clean)
+  }
+  for (const segment of segments.slice(0, -1)) {
+    for (const name of splitArtistList(segment)) addArtist(name)
+  }
+  const featPattern = /[\(\[]\s*(?:feat|ft|with)\.?\s+([^\)\]]+)[\)\]]/gi
+  let featMatch: RegExpExecArray | null
+  while ((featMatch = featPattern.exec(rawTitle)) !== null) {
+    for (const name of splitArtistList(featMatch[1])) addArtist(name)
+  }
+  for (const name of splitArtistList(track.artist || '')) addArtist(name)
+  addArtist(track.artist || '')
+
+  const titles = titlesRaw.length > 0 ? titlesRaw : [rawTitle]
+  const artists = artistsRaw.length > 0 ? artistsRaw : [String(track.artist ?? '').trim()]
+  return {
+    title: titles[0],
+    artist: artists[0] ?? '',
+    titles,
+    artists,
+    normTitles: titles.map(normalizeText).filter(Boolean),
+    normArtists: artists.map(normalizeText).filter(Boolean)
+  }
+}
+
+function queryPairs(plan: QueryPlan): Array<{ title: string; artist: string }> {
+  const pairs: Array<{ title: string; artist: string }> = []
+  const push = (title: string, artist: string) => {
+    if (!title) return
+    const key = `${title.toLowerCase()}::${artist.toLowerCase()}`
+    if (pairs.some((p) => `${p.title.toLowerCase()}::${p.artist.toLowerCase()}` === key)) return
+    pairs.push({ title, artist })
+  }
+  for (const title of plan.titles.slice(0, 2)) {
+    for (const artist of plan.artists.slice(0, 3)) push(title, artist)
+  }
+  return pairs.slice(0, 3)
 }
 
 const CREDIT_LINE_RE =
@@ -67,10 +144,13 @@ export function sanitizeSyncedLines(lines: LyricLine[]): LyricLine[] {
     }
   }
   return lines.filter((line) => {
-    if (isCreditLyricLine(line.text)) return false
+    const text = line.text.trim()
+    if (isCreditLyricLine(text)) return false
     const t = Math.round(line.time * 100) / 100
     if (creditTimes.size > 0 && creditTimes.has(t)) return false
-    return line.text.trim().length > 0
+    // Some NetEase credit continuations end with a trailing colon / semicolon.
+    if (line.time <= 3 && /[:：;]\s*$/.test(text)) return false
+    return text.length > 0
   })
 }
 
@@ -84,36 +164,43 @@ function parseSynced(raw: string): LyricLine[] {
 }
 
 function scoreMatch(
+  plan: QueryPlan,
   track: Track,
   candTitle: string,
   candArtists: string,
   candDurationSec: number,
   candAlbum?: string
 ): number {
-  const targetTitle = normalizeText(searchTitle(track))
   const title = normalizeText(candTitle)
-  if (!targetTitle || !title) return -999
-  let score = 0
-  if (targetTitle === title) score += 80
-  else if (title.includes(targetTitle) || targetTitle.includes(title)) {
-    const ratio = Math.min(targetTitle.length, title.length) / Math.max(targetTitle.length, title.length)
-    if (ratio < 0.55) return -999
-    score += Math.round(50 * ratio)
-  } else {
-    const tw = new Set(targetTitle.split(' ').filter(Boolean))
-    const cw = title.split(' ').filter(Boolean)
-    const hit = cw.filter((w) => tw.has(w)).length
-    const ratio = hit / Math.max(1, Math.max(tw.size, cw.length))
-    if (ratio < 0.65) return -999
-    score += Math.round(45 * ratio)
+  if (!title || plan.normTitles.length === 0) return -999
+  let titleScore = 0
+  for (const target of plan.normTitles) {
+    if (title === target) {
+      titleScore = Math.max(titleScore, 80)
+    } else if (title.includes(target) || target.includes(title)) {
+      const ratio = Math.min(target.length, title.length) / Math.max(target.length, title.length)
+      if (ratio >= 0.55) titleScore = Math.max(titleScore, Math.round(50 * ratio))
+    } else {
+      const tw = new Set(target.split(' ').filter(Boolean))
+      const cw = title.split(' ').filter(Boolean)
+      const hit = cw.filter((w) => tw.has(w)).length
+      const ratio = hit / Math.max(1, Math.max(tw.size, cw.length))
+      if (ratio >= 0.65) titleScore = Math.max(titleScore, Math.round(45 * ratio))
+    }
   }
+  if (titleScore <= 0) return -999
+  let score = titleScore
 
-  const targetArtist = primaryArtist(track.artist)
-  const candArtist = primaryArtist(candArtists)
-  if (targetArtist && candArtist) {
-    if (candArtist.includes(targetArtist) || targetArtist.includes(candArtist)) score += 40
-    else score -= 22
-  }
+  const candNorm = normalizeText(candArtists)
+  const candParts = splitArtistList(candArtists).map(normalizeText).filter(Boolean)
+  const artistMatch = plan.normArtists.some((artist) => {
+    if (!artist) return false
+    if (candNorm && (candNorm.includes(artist) || artist.includes(candNorm))) return true
+    return candParts.some((part) => part && (part.includes(artist) || artist.includes(part)))
+  })
+  if (artistMatch) score += 40
+  else score -= 18
+
   if (track.duration > 12 && candDurationSec > 12) {
     const diff = Math.abs(track.duration - candDurationSec)
     if (diff <= 3) score += 25
@@ -124,7 +211,7 @@ function scoreMatch(
   if (candAlbum && track.albumTitle) {
     const a = normalizeText(track.albumTitle)
     const b = normalizeText(candAlbum)
-    if (a && b && (a.includes(b) || b.includes(a))) score += 6
+    if (a && b && a !== 'soundcloud' && (a.includes(b) || b.includes(a))) score += 6
   }
   return score
 }
@@ -137,41 +224,58 @@ interface SyncedCandidate {
 }
 
 async function fetchLrclibCandidate(track: Track, timeoutMs: number): Promise<SyncedCandidate | null> {
-  const title = searchTitle(track)
-  const artist = String(track.artist ?? '').split(/[/、,&]/)[0].trim()
-  if (!title) return null
+  const plan = buildQueryPlan(track)
+  if (!plan.title) return null
+  const pairs = queryPairs(plan)
   const headers = { 'User-Agent': 'VinylDesktopPlayer/1.4 (https://vinyl.local)' }
 
-  // 1) exact /get first - it is usually a single fast request
-  try {
-    const qs = new URLSearchParams({ track_name: title, artist_name: artist })
-    if (track.albumTitle && !/^(unknown album|неизвестный альбом|soundcloud|youtube music)$/i.test(track.albumTitle)) {
-      qs.set('album_name', track.albumTitle)
-    }
-    if (track.duration > 10) qs.set('duration', String(Math.round(track.duration)))
-    const res = await fetchWithTimeout(`https://lrclib.net/api/get?${qs.toString()}`, { headers }, timeoutMs)
-    if (res.ok) {
-      const json = (await res.json().catch(() => null)) as any
-      const raw = String(json?.syncedLyrics ?? '')
-      const lines = parseSynced(raw)
-      if (lines.length > 0) {
+  // 1) exact /get for up to two normalized title/artist combinations, in parallel
+  const exactTries = await Promise.all(
+    pairs.slice(0, 2).map(async (pair) => {
+      try {
+        const qs = new URLSearchParams({ track_name: pair.title, artist_name: pair.artist })
+        if (
+          track.albumTitle &&
+          !/^(unknown album|неизвестный альбом|soundcloud|youtube music)$/i.test(track.albumTitle)
+        ) {
+          qs.set('album_name', track.albumTitle)
+        }
+        if (track.duration > 10) qs.set('duration', String(Math.round(track.duration)))
+        const res = await fetchWithTimeout(
+          `https://lrclib.net/api/get?${qs.toString()}`,
+          { headers },
+          timeoutMs
+        )
+        if (!res.ok) return null
+        const json = (await res.json().catch(() => null)) as any
+        const raw = String(json?.syncedLyrics ?? '')
+        const lines = parseSynced(raw)
+        if (lines.length === 0) return null
         const score = scoreMatch(
+          plan,
           track,
-          String(json?.trackName ?? title),
-          String(json?.artistName ?? artist),
+          String(json?.trackName ?? pair.title),
+          String(json?.artistName ?? pair.artist),
           Number(json?.duration ?? 0),
           String(json?.albumName ?? '')
         )
-        if (score >= 55) return { lines, raw, score, provider: 'lrclib' }
+        if (score < 55) return null
+        return { lines, raw, score, provider: 'lrclib' } as SyncedCandidate
+      } catch {
+        return null
       }
-    }
-  } catch {
-    // fall through to search
-  }
+    })
+  )
+  const bestExact = exactTries.filter(Boolean).sort((a, b) => b!.score - a!.score)[0]
+  if (bestExact) return bestExact
 
-  // 2) normalized search (usually slower; still bounded)
+  // 2) normalized search fallback (single query, bounded)
   try {
-    const qs = new URLSearchParams({ track_name: title, artist_name: artist })
+    const pair = pairs[0]
+    const qs = new URLSearchParams({
+      track_name: pair.title,
+      artist_name: pair.artist || plan.artist
+    })
     const res = await fetchWithTimeout(
       `https://lrclib.net/api/search?${qs.toString()}`,
       { headers },
@@ -186,6 +290,7 @@ async function fetchLrclibCandidate(track: Track, timeoutMs: number): Promise<Sy
       const lines = parseSynced(raw)
       if (lines.length === 0) continue
       const score = scoreMatch(
+        plan,
         track,
         String(item?.trackName ?? ''),
         String(item?.artistName ?? ''),
@@ -203,39 +308,54 @@ async function fetchLrclibCandidate(track: Track, timeoutMs: number): Promise<Sy
 }
 
 async function fetchNeteaseCandidate(track: Track, timeoutMs: number): Promise<SyncedCandidate | null> {
-  const title = searchTitle(track)
-  const artist = String(track.artist ?? '').split(/[/、,&]/)[0].trim()
-  if (!title) return null
+  const plan = buildQueryPlan(track)
+  if (!plan.title) return null
   const headers = {
     'User-Agent': UA,
     Referer: 'https://music.163.com/',
     Accept: 'application/json, text/plain, */*'
   }
   try {
-    const q = `${title} ${artist}`.trim()
-    const searchUrl = `https://music.163.com/api/cloudsearch/pc?${new URLSearchParams({
-      s: q,
-      type: '1',
-      offset: '0',
-      limit: '5'
-    }).toString()}`
-    const searchRes = await fetchWithTimeout(searchUrl, { headers }, timeoutMs)
-    if (!searchRes.ok) return null
-    const searchJson = (await searchRes.json().catch(() => null)) as any
-    const songs: any[] = Array.isArray(searchJson?.result?.songs) ? searchJson.result.songs : []
+    const pairs = queryPairs(plan)
+    const searches = await Promise.all(
+      pairs.map(async (pair) => {
+        try {
+          const q = `${pair.title} ${pair.artist}`.trim()
+          const searchUrl = `https://music.163.com/api/cloudsearch/pc?${new URLSearchParams({
+            s: q,
+            type: '1',
+            offset: '0',
+            limit: '5'
+          }).toString()}`
+          const searchRes = await fetchWithTimeout(searchUrl, { headers }, timeoutMs)
+          if (!searchRes.ok) return [] as any[]
+          const json = (await searchRes.json().catch(() => null)) as any
+          return Array.isArray(json?.result?.songs) ? json.result.songs : []
+        } catch {
+          return [] as any[]
+        }
+      })
+    )
+    const seen = new Set<string>()
     let picked: { song: any; score: number } | null = null
-    for (const song of songs) {
-      const artists = Array.isArray(song?.ar)
-        ? song.ar.map((a: any) => String(a?.name ?? '')).join(', ')
-        : String(song?.artists?.map?.((a: any) => a?.name ?? '').join(', ') ?? '')
-      const score = scoreMatch(
-        track,
-        String(song?.name ?? ''),
-        artists,
-        Number(song?.dt ?? song?.duration ?? 0) / 1000,
-        String(song?.al?.name ?? song?.album?.name ?? '')
-      )
-      if (score >= 55 && (!picked || score > picked.score)) picked = { song, score }
+    for (const list of searches) {
+      for (const song of list) {
+        const sid = String(song?.id ?? '')
+        if (!sid || seen.has(sid)) continue
+        seen.add(sid)
+        const artists = Array.isArray(song?.ar)
+          ? song.ar.map((a: any) => String(a?.name ?? '')).join(', ')
+          : String(song?.artists?.map?.((a: any) => a?.name ?? '').join(', ') ?? '')
+        const score = scoreMatch(
+          plan,
+          track,
+          String(song?.name ?? ''),
+          artists,
+          Number(song?.dt ?? song?.duration ?? 0) / 1000,
+          String(song?.al?.name ?? song?.album?.name ?? '')
+        )
+        if (score >= 55 && (!picked || score > picked.score)) picked = { song, score }
+      }
     }
     if (!picked?.song?.id) return null
     const lyricUrl = `https://music.163.com/api/song/lyric?${new URLSearchParams({

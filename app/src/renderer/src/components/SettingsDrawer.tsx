@@ -1149,7 +1149,9 @@ export const SettingsDrawer: React.FC = () => {
               <div>{__t("Cover and lyrics local cache")}</div>
               <div className="settings-sub-meta" style={{ marginTop: 2 }}>
                 {cacheStats
-                  ? __tTpl("{0} covers · {1} lyrics · {2}", [cacheStats.coverCount, cacheStats.lyricCount, formatBytes(cacheStats.totalBytes)])
+                  ? `${__tTpl("{0} covers · {1} lyrics · {2}", [cacheStats.coverCount, cacheStats.lyricCount, formatBytes(cacheStats.totalBytes)])}${
+                      cacheStats.audioCount ? ` · ${cacheStats.audioCount} ${__t("audio")}` : ''
+                    }`
                   : __t("Statistical...")}
               </div>
             </div>

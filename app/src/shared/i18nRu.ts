@@ -201,8 +201,8 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Continuous broadcast list": "Воспроизвести чарт",
  "Continuous play": "Непрерывное воспроизведение",
  "Could not save token": "Не удалось сохранить токен",
- "Cover and lyrics cache cleared": "Локальный кэш обложек и текстов очищен",
- "Cover and lyrics local cache": "Локальный кэш обложек и текстов",
+ "Cover and lyrics cache cleared": "Локальный кэш обложек, текстов и музыки очищен",
+ "Cover and lyrics local cache": "Локальный кэш обложек, текстов и музыки",
  "Cover-tinted vinyl": "Цветной винил в тон обложке",
  "Craftsmanship": "Текстура и стиль",
  "Create a local playlist of your most played tracks.": "Создайте локальный плейлист для любимых треков.",
@@ -1198,4 +1198,5 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "No related artists found": "Связанные исполнители не найдены",
  "{0} albums": "{0} альбомов",
  "Sign in": "Войти",
+ "audio": "аудио",
 }

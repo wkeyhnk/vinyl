@@ -572,6 +572,8 @@ export interface LocalFolderInfo {
 export interface CacheStats {
   coverCount: number
   lyricCount: number
+  audioCount?: number
+  audioBytes?: number
   totalBytes: number
 }
 

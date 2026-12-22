@@ -6,6 +6,7 @@ export interface ProxiedStreamEntry {
   mimeType: string
   buffer?: Buffer
   liveFactory?: (signal: AbortSignal) => ReadableStream<Uint8Array>
+  cacheKey?: string
   createdAt: number
 }
 
@@ -88,12 +89,18 @@ export function extToAudioMime(ext?: string): string {
 class StreamProxyRegistry {
   private entries = new Map<string, ProxiedStreamEntry>()
 
-  register(url: string, headers: Record<string, string>, mimeType: string): string {
+  register(
+    url: string,
+    headers: Record<string, string>,
+    mimeType: string,
+    cacheKey?: string
+  ): string {
     const token = randomBytes(12).toString('hex')
     this.entries.set(token, {
       url,
       headers,
       mimeType,
+      cacheKey,
       createdAt: Date.now()
     })
     if (this.entries.size > MAX_ENTRIES) {

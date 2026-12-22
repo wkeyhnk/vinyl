@@ -403,7 +403,7 @@ export class YouTubeProvider implements OnlineMusicProvider {
         return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'YouTube Music не вернул аудиопоток' }
       }
       const mime = direct.includes('mime=audio%2Fwebm') || direct.includes('mime=audio/webm') ? 'audio/webm' : 'audio/mp4'
-      const proxy = streamProxy.register(direct, { 'User-Agent': UA, Referer: 'https://music.youtube.com/' }, mime)
+      const proxy = streamProxy.register(direct, { 'User-Agent': UA, Referer: 'https://music.youtube.com/' }, mime, `audio::youtube::${track.id}`)
       return {
         url: proxy,
         actualQuality: 'high',

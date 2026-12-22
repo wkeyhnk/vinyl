@@ -551,7 +551,7 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       const streamUrl = this.buildSubsonicUrl(cfg, 'stream', { id: track.id })
       const suffix = track.extra?.suffix || 'flac'
       const mime = extToAudioMime(suffix)
-      const proxyUrl = streamProxy.register(streamUrl, {}, mime)
+      const proxyUrl = streamProxy.register(streamUrl, {}, mime, `audio::custom::${track.id}`)
       return {
         url: proxyUrl,
         actualQuality: suffix === 'flac' ? 'lossless' : 'high',
@@ -584,7 +584,8 @@ export class CustomSourceProvider implements OnlineMusicProvider {
       const proxyUrl = streamProxy.register(
         directUrl,
         this.getCustomJsonHeaders(cfg),
-        'audio/mpeg'
+        'audio/mpeg',
+        `audio::custom::${track.id}`
       )
       return {
         url: proxyUrl,

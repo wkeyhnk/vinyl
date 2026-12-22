@@ -582,7 +582,7 @@ export class VkMusicProvider implements OnlineMusicProvider {
         notice: 'Не удалось декодировать ссылку VK Music'
       }
     }
-    const proxyUrl = streamProxy.register(direct, { 'User-Agent': VK_MOBILE_UA, Referer: 'https://vk.com/' }, 'audio/mpeg')
+    const proxyUrl = streamProxy.register(direct, { 'User-Agent': VK_MOBILE_UA, Referer: 'https://vk.com/' }, 'audio/mpeg', `audio::vk::${track.id}`)
     return {
       url: proxyUrl,
       actualQuality: 'high',

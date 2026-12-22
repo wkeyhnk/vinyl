@@ -60,6 +60,14 @@ export function registerIpcHandlers(deps: {
 }): void {
   const { db, cache, registry, windowManager } = deps
 
+  // Drop cached "lyrics not found" entries so improved match normalization can
+  // re-query tracks that previously failed to find synced lyrics.
+  try {
+    db.deleteJsonCacheMatching('lyrics-sync-v1::%', '%"status":"none"%')
+  } catch {
+    // ignore
+  }
+
   // ---- Offline Russian lyric translations for the local Break library ----
   const ruLinesCache = new Map<string, { mtimeMs: number; map: Record<string, string> }>()
   const loadRuLinesMap = (root: string): Record<string, string> | null => {

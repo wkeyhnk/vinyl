@@ -97,9 +97,61 @@ describe('credit line cleanup', () => {
       { time: 0.3, text: 'Bourne/Federico Vindver/Angel López/Kenny G' },
       { time: 0.3, text: 'Sample：Costume Party(2010)—Two Door Cinema Club' },
       { time: 0.5, text: 'Producers;Brian "All Day" Miller/Timbaland' },
+      { time: 0.5, text: 'Travis Scott/Donda West：' },
       { time: 6.28, text: 'Oh, oh, oh, oh' },
       { time: 31.54, text: 'Use this gospel for protection' }
     ])
     expect(cleaned.map((l) => l.text)).toEqual(['Oh, oh, oh, oh', 'Use this gospel for protection'])
+  })
+
+  it('normalizes SoundCloud collab titles and featured artists when querying synced lyrics', async () => {
+    const seenQueries: string[] = []
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input)
+      if (url.includes('lrclib.net')) return res({}, false, 404)
+      if (url.includes('cloudsearch/pc')) {
+        const s = new URL(url).searchParams.get('s') || ''
+        seenQueries.push(s)
+        if (/true love/i.test(s) && /(xxxtentacion|kanye west)/i.test(s)) {
+          return res({
+            result: {
+              songs: [
+                {
+                  id: 1222791640,
+                  name: 'True Love',
+                  ar: [{ name: 'Kanye West' }, { name: 'XXXTENTACION' }],
+                  dt: 148816,
+                  al: { name: 'True Love' }
+                }
+              ]
+            }
+          })
+        }
+        return res({ result: { songs: [] } })
+      }
+      if (url.includes('/api/song/lyric')) {
+        return res({ lrc: { lyric: '[00:05.00]True love\n[00:10.00]Shouldn\'t be this complicated\n' } })
+      }
+      return res({}, false, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await fetchSyncedPublicLyrics(
+      {
+        id: '1276358503',
+        source: 'soundcloud',
+        title: 'Kanye West & XXXTENTACION - True Love',
+        artist: 'XXXTENTACION',
+        albumId: 'sc',
+        albumTitle: 'SoundCloud',
+        duration: 148.6
+      },
+      800
+    )
+    expect(seenQueries.some((q) => /^True Love (Kanye West|XXXTENTACION)$/i.test(q))).toBe(true)
+    expect(result.lines.map((l) => l.text)).toEqual([
+      'True love',
+      "Shouldn't be this complicated"
+    ])
   })
 })

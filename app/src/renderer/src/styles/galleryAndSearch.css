@@ -1631,8 +1631,9 @@
 .vsearch-segmented {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  width: 500px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(640px, 72vw);
+  min-width: 460px;
   padding: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.07);
@@ -1670,13 +1671,16 @@
   position: relative;
   z-index: 1;
   height: 34px;
+  min-width: 0;
+  padding: 0 8px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font-size: 13.5px;
+  gap: 5px;
+  font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   color: rgba(255, 255, 255, 0.56);
   transition: color 0.22s ease;
 }
@@ -1690,9 +1694,10 @@
 }
 
 .vsearch-tab-count {
-  font-size: 10.5px;
+  flex-shrink: 0;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
   color: rgba(255, 255, 255, 0.78);

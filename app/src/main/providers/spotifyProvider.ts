@@ -1217,7 +1217,7 @@ export class SpotifyProvider implements OnlineMusicProvider {
       if (detail?.preview_url) previewUrl = String(detail.preview_url)
     }
     if (previewUrl) {
-      const proxyUrl = streamProxy.register(previewUrl, { 'User-Agent': SPOTIFY_UA }, 'audio/mpeg')
+      const proxyUrl = streamProxy.register(previewUrl, { 'User-Agent': SPOTIFY_UA }, 'audio/mpeg', `audio::spotify::${track.id}`)
       return {
         url: proxyUrl,
         actualQuality: 'standard',

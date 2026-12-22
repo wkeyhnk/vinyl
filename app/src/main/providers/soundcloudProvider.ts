@@ -539,16 +539,49 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   async getPlaylistTracks(playlistId: string): Promise<Track[]> {
     const data = await this.api(`/playlists/${encodeURIComponent(playlistId)}`, {}, { auth: true })
     const list: any[] = Array.isArray(data?.tracks) ? data.tracks : []
-    const full = list.filter((t) => t && typeof t === 'object' && t.title)
-    if (full.length > 0) return full.filter((t) => t?.id).map(mapTrack)
-    const ids = list
-      .map((t) => (typeof t === 'object' ? t?.id : t))
-      .filter(Boolean)
-      .slice(0, 50)
-    if (ids.length === 0) return []
-    const tracksRes = await this.api('/tracks', { ids: ids.join(',') }, { auth: true })
-    const arr: any[] = Array.isArray(tracksRes) ? tracksRes : Array.isArray(tracksRes?.collection) ? tracksRes.collection : []
-    return arr.filter((t) => t?.id).map(mapTrack)
+    const entries = list
+      .map((t) => (typeof t === 'object' ? t : { id: t }))
+      .filter((t) => t && t.id)
+    if (entries.length === 0) return []
+    const byId = new Map<string, Track>()
+    const missingIds: string[] = []
+    for (const entry of entries) {
+      const id = String(entry.id)
+      if (entry.title) {
+        byId.set(id, mapTrack(entry))
+      } else if (!byId.has(id) && !missingIds.includes(id)) {
+        missingIds.push(id)
+      }
+    }
+    for (let i = 0; i < missingIds.length; i += 50) {
+      const chunk = missingIds.slice(i, i + 50)
+      try {
+        const tracksRes = await this.api('/tracks', { ids: chunk.join(',') }, { auth: true })
+        const arr: any[] = Array.isArray(tracksRes)
+          ? tracksRes
+          : Array.isArray(tracksRes?.collection)
+            ? tracksRes.collection
+            : []
+        for (const raw of arr) {
+          if (!raw?.id) continue
+          const mapped = mapTrack(raw)
+          byId.set(String(raw.id), mapped)
+          if (raw.real_id) byId.set(String(raw.real_id), mapped)
+        }
+      } catch {
+        // keep any full tracks already resolved
+      }
+    }
+    const out: Track[] = []
+    const seen = new Set<string>()
+    for (const entry of entries) {
+      const id = String(entry.id)
+      const mapped = byId.get(id)
+      if (!mapped || seen.has(`${mapped.source}:${mapped.id}`)) continue
+      seen.add(`${mapped.source}:${mapped.id}`)
+      out.push(mapped)
+    }
+    return out
   }
 
   async search(keyword: string): Promise<SearchResult> {
@@ -577,19 +610,42 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return { source: 'soundcloud', keyword: q, tracks, albums: [], artists, playlists }
   }
 
-  private createHlsLiveStreamUrl(hlsUrl: string): string {
+  private createHlsLiveStreamUrl(hlsUrl: string, cacheKey: string): string {
+    const diskCache = this.ctx.cache
     return streamProxy.registerLive((signal) => {
       const ffmpeg = process.env.VINYL_FFMPEG_PATH || 'ffmpeg'
       const child = spawn(
         ffmpeg,
-        ['-v', 'error', '-user_agent', UA, '-i', hlsUrl, '-vn', '-f', 'mp3', '-b:a', '160k', 'pipe:1'],
+        [
+          '-v',
+          'error',
+          '-probesize',
+          '32768',
+          '-analyzeduration',
+          '0',
+          '-user_agent',
+          UA,
+          '-i',
+          hlsUrl,
+          '-vn',
+          '-f',
+          'mp3',
+          '-b:a',
+          '160k',
+          'pipe:1'
+        ],
         { stdio: ['ignore', 'pipe', 'pipe'] }
       )
+      const chunks: Buffer[] = []
+      let totalBytes = 0
+      let cancelled = false
+      const MAX_CACHE_BYTES = 60 * 1024 * 1024
       let stderr = ''
       child.stderr.on('data', (chunk) => {
         if (stderr.length < 600) stderr += String(chunk)
       })
       const kill = () => {
+        cancelled = true
         try {
           child.kill('SIGKILL')
         } catch {
@@ -621,6 +677,13 @@ export class SoundCloudProvider implements OnlineMusicProvider {
           }
           child.stdout.on('data', (chunk: Buffer) => {
             if (closed) return
+            if (!cancelled && totalBytes + chunk.byteLength <= MAX_CACHE_BYTES) {
+              chunks.push(chunk)
+              totalBytes += chunk.byteLength
+            } else if (totalBytes + chunk.byteLength > MAX_CACHE_BYTES) {
+              chunks.length = 0
+              totalBytes = MAX_CACHE_BYTES + 1
+            }
             try {
               controller.enqueue(new Uint8Array(chunk))
             } catch {
@@ -630,6 +693,14 @@ export class SoundCloudProvider implements OnlineMusicProvider {
           child.stdout.on('end', closeOnce)
           child.on('error', (err) => errorOnce(err))
           child.on('close', (code) => {
+            if (!cancelled && code === 0 && totalBytes > 4096 && totalBytes <= MAX_CACHE_BYTES) {
+              try {
+                diskCache.putAudioBuffer(cacheKey, Buffer.concat(chunks), 'mp3')
+              } catch {
+                // ignore cache write failure
+              }
+            }
+            chunks.length = 0
             if (code && code !== 0) errorOnce(new Error(stderr.trim() || `ffmpeg exited ${code}`))
             else closeOnce()
           })
@@ -736,6 +807,16 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     if (!cid) {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'SoundCloud недоступен: не удалось получить client_id' }
     }
+    const cacheKey = `audio::soundcloud::${track.id}`
+    const cachedAudio = this.ctx.cache.getAudioPath(cacheKey)
+    if (cachedAudio) {
+      return {
+        url: `vinyl-local://audio-cache/${encodeURIComponent(cachedAudio.fileName)}`,
+        actualQuality: 'high',
+        requestedQuality,
+        format: 'mp3'
+      }
+    }
     let raw = await this.api(`/tracks/${encodeURIComponent(track.id)}`)
     if (!raw) {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'SoundCloud не вернул данные трека' }
@@ -771,7 +852,12 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       })
       const direct = typeof res?.url === 'string' ? res.url : ''
       if (direct) {
-        const proxyUrl = streamProxy.register(direct, { 'User-Agent': UA }, 'audio/mpeg')
+        const proxyUrl = streamProxy.register(
+          direct,
+          { 'User-Agent': UA },
+          'audio/mpeg',
+          cacheKey
+        )
         const preset = String(progressive.preset ?? '').toLowerCase()
         return {
           url: proxyUrl,
@@ -804,7 +890,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       const hlsUrl = typeof resolved?.url === 'string' ? resolved.url : ''
       if (hlsUrl) {
         return {
-          url: this.createHlsLiveStreamUrl(hlsUrl),
+          url: this.createHlsLiveStreamUrl(hlsUrl, cacheKey),
           actualQuality: 'high',
           requestedQuality,
           format: 'mp3'

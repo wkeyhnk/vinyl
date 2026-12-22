@@ -64,6 +64,52 @@ function nodeFileToWebStream(filePath: string, range?: { start: number; end: num
   })
 }
 
+function serveCachedAudioFile(
+  filePath: string,
+  mime: string,
+  request: Request
+): Response {
+  if (!existsSync(filePath)) return new Response('Audio cache file not found', { status: 404 })
+  const stat = statSync(filePath)
+  const totalSize = stat.size
+  const rangeHeader = request.headers.get('range')
+  if (rangeHeader) {
+    const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader)
+    const start = match?.[1] ? parseInt(match[1], 10) : 0
+    const end = match?.[2] ? Math.min(parseInt(match[2], 10), totalSize - 1) : totalSize - 1
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+      return new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${totalSize}` }
+      })
+    }
+    return new Response(
+      request.method === 'HEAD' ? null : nodeFileToWebStream(filePath, { start, end }),
+      {
+        status: 206,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(end - start + 1),
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store'
+        }
+      }
+    )
+  }
+  return new Response(request.method === 'HEAD' ? null : nodeFileToWebStream(filePath), {
+    status: 200,
+    headers: {
+      'Content-Type': mime,
+      'Content-Length': String(totalSize),
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store'
+    }
+  })
+}
+
 export function registerPrivilegedSchemes(): void {
   protocol.registerSchemesAsPrivileged([
     {
@@ -210,6 +256,13 @@ export function mountLocalStreamProtocol(db: VinylDatabase, cache: DiskCache): v
           })
         }
 
+        if (entry.cacheKey) {
+          const cachedAudio = cache.getAudioPath(entry.cacheKey)
+          if (cachedAudio) {
+            return serveCachedAudioFile(cachedAudio.filePath, cachedAudio.mimeType, request)
+          }
+        }
+
         const upstreamHeaders: Record<string, string> = { ...entry.headers }
         const range = request.headers.get('range')
         if (range) upstreamHeaders['Range'] = range
@@ -232,10 +285,95 @@ export function mountLocalStreamProtocol(db: VinylDatabase, cache: DiskCache): v
         outHeaders.set('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes')
         outHeaders.set('Access-Control-Allow-Origin', '*')
 
-        return new Response(upstream.body, {
+        let responseBody: ReadableStream<Uint8Array> | null = upstream.body as ReadableStream<Uint8Array> | null
+        if (entry.cacheKey && request.method !== 'HEAD' && upstream.body) {
+          const contentRange = upstream.headers.get('content-range') || ''
+          const contentLength = Number(upstream.headers.get('content-length') ?? 0)
+          const MAX_CACHE_BYTES = 80 * 1024 * 1024
+          let cacheable = upstream.status === 200
+          if (upstream.status === 206) {
+            const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange)
+            if (m && Number(m[1]) === 0 && Number(m[2]) === Number(m[3]) - 1) cacheable = true
+          }
+          if (contentLength > MAX_CACHE_BYTES) cacheable = false
+          if (cacheable) {
+            const [playback, capture] = upstream.body.tee()
+            const playbackReader = playback.getReader()
+            responseBody = new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                try {
+                  const { done, value } = await playbackReader.read()
+                  if (done) controller.close()
+                  else if (value) controller.enqueue(value)
+                } catch (err) {
+                  controller.error(err)
+                }
+              },
+              cancel(reason) {
+                try {
+                  void playbackReader.cancel(reason)
+                } catch {
+                  // ignore
+                }
+                try {
+                  void capture.cancel(reason)
+                } catch {
+                  // ignore
+                }
+              }
+            })
+            const cacheKey = entry.cacheKey
+            const mime = outHeaders.get('Content-Type') || entry.mimeType
+            void (async () => {
+              const reader = capture.getReader()
+              const chunks: Uint8Array[] = []
+              let total = 0
+              let complete = false
+              try {
+                for (;;) {
+                  const { done, value } = await reader.read()
+                  if (done) {
+                    complete = true
+                    break
+                  }
+                  if (!value) continue
+                  total += value.byteLength
+                  if (total > MAX_CACHE_BYTES) break
+                  chunks.push(value)
+                }
+              } catch {
+                complete = false
+              }
+              if (!complete || total <= 4096) return
+              const ext =
+                mime.includes('mp4') || mime.includes('m4a')
+                  ? 'm4a'
+                  : mime.includes('webm')
+                    ? 'webm'
+                    : mime.includes('flac')
+                      ? 'flac'
+                      : mime.includes('ogg')
+                        ? 'ogg'
+                        : 'mp3'
+              try {
+                cache.putAudioBuffer(cacheKey, Buffer.concat(chunks.map((c) => Buffer.from(c))), ext)
+              } catch {
+                // ignore cache write errors
+              }
+            })()
+          }
+        }
+        return new Response(responseBody, {
           status: upstream.status,
           headers: outHeaders
         })
+      }
+
+      if (host === 'audio-cache') {
+        const fileName = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+        const hit = cache.getAudioFileByName(fileName)
+        if (!hit) return new Response('Audio cache file not found', { status: 404 })
+        return serveCachedAudioFile(hit.filePath, hit.mimeType, request)
       }
 
       if (host === 'audio') {

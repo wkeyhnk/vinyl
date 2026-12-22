@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.1.8",
+  "version": "1.1.5",
   "description": "Immersive desktop vinyl music player for local library, Yandex Music, YouTube, Spotify, SoundCloud and custom sources",
   "main": "./out/main/index.js",
   "author": "Vinyl contributors",

@@ -647,6 +647,14 @@ export class VinylDatabase {
     this.schedulePersist()
   }
 
+  deleteJsonCacheMatching(keyPattern: string, valuePattern: string): void {
+    this.db.run('DELETE FROM json_cache WHERE key LIKE ? AND value_json LIKE ?', [
+      keyPattern,
+      valuePattern
+    ])
+    this.schedulePersist()
+  }
+
   // ---- Vinyl-owned cross-source playlists ----
 
   private vinylTrackKey(track: Pick<Track, 'title' | 'artist' | 'duration'>): string {

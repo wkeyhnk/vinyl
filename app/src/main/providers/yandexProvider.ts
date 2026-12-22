@@ -803,7 +803,7 @@ export class YandexMusicProvider implements OnlineMusicProvider {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'Не удалось разобрать ссылку потока Яндекс Музыки' }
     }
     const direct = `https://${host}/get-mp3/${encodeURIComponent(s)}/${encodeURIComponent(ts)}${path}`
-    const proxy = streamProxy.register(direct, { 'User-Agent': UA }, 'audio/mpeg')
+    const proxy = streamProxy.register(direct, { 'User-Agent': UA }, 'audio/mpeg', `audio::yandex::${track.id}`)
     const codec = String(best?.codec ?? '').toLowerCase()
     const isPreview = Boolean(best?.preview)
     return {
