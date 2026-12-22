@@ -244,9 +244,25 @@ export const AuthModal: React.FC = () => {
 
   const handleWebLogin = async (src: OnlineSource) => {
     setBusy(src)
-    setFeedback(null)
+    setFeedback(
+      src === 'youtube'
+        ? {
+            ok: true,
+            text: __t(
+              "Sign-in page opened in your browser. Sign in to YouTube Music — Vinyl will connect automatically."
+            )
+          }
+        : null
+    )
     try {
-      await window.vinylAPI.openWebLoginFallback(src)
+      const status = await window.vinylAPI.openWebLoginFallback(src)
+      if (src === 'youtube' && status?.loggedIn) {
+        const st = useAppStore.getState()
+        if ((st.settings.disabledSources ?? []).includes('youtube')) {
+          await setSourceEnabled('youtube', true)
+        }
+        setFeedback({ ok: true, text: __t("YouTube Music connected") })
+      }
       await refreshAuthStatuses()
       await activateAndRefresh(src)
     } catch (err) {

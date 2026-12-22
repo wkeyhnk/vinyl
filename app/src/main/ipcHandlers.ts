@@ -1,5 +1,4 @@
 import { app, dialog, ipcMain, shell } from 'electron'
-import { execFile, spawn } from 'child_process'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import type {
@@ -25,6 +24,7 @@ import type {
   TrackNoteColor
 } from '../shared/types'
 import { applyNetworkProxy, inspectNetworkProxy } from './networkProxy'
+import { openAuthUrlInBestBrowser } from './authBrowser'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
 import {
   albumHiddenKey,
@@ -1180,67 +1180,8 @@ export function registerIpcHandlers(deps: {
     return true
   })
 
-  const commandExists = (cmd: string): Promise<boolean> =>
-    new Promise((resolve) => {
-      execFile('which', [cmd], (err) => resolve(!err))
-    })
-
-  const openInFirefox = (url: string): Promise<boolean> =>
-    new Promise((resolve) => {
-      try {
-        const child = spawn('firefox', ['--new-tab', url], {
-          detached: true,
-          stdio: 'ignore'
-        })
-        const timer = setTimeout(() => {
-          child.unref()
-          resolve(true)
-        }, 700)
-        child.once('error', () => {
-          clearTimeout(timer)
-          resolve(false)
-        })
-        child.once('spawn', () => {
-          clearTimeout(timer)
-          child.unref()
-          resolve(true)
-        })
-      } catch {
-        resolve(false)
-      }
-    })
-
-  // Google blocks its sign-in page inside Chromium builds without Google branding,
-  // which is the default browser on many Linux desktops. Yandex device login lets the
-  // user pick Google on the Yandex ID page, so route Linux auth pages to Firefox when
-  // Chromium is the default and Firefox is installed.
   ipcMain.handle('app:openAuthUrl', async (_e, url: string) => {
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
-      return { ok: false, browser: '', message: 'Invalid URL' }
-    }
-    if (process.platform === 'linux') {
-      const defaultDesktop = await new Promise<string>((resolve) => {
-        execFile('xdg-settings', ['get', 'default-web-browser'], (err, stdout) => {
-          resolve(err ? '' : String(stdout || '').trim().toLowerCase())
-        })
-      })
-      const isChromiumDefault = !defaultDesktop || /chromium/.test(defaultDesktop)
-      if (isChromiumDefault && (await commandExists('firefox'))) {
-        if (await openInFirefox(url)) {
-          return { ok: true, browser: 'Firefox', message: '' }
-        }
-      }
-    }
-    try {
-      await shell.openExternal(url)
-      return { ok: true, browser: '', message: '' }
-    } catch (err) {
-      return {
-        ok: false,
-        browser: '',
-        message: err instanceof Error ? err.message : 'Could not open browser'
-      }
-    }
+    return openAuthUrlInBestBrowser(url)
   })
   ipcMain.handle('auth:setToken', async (_e, source: OnlineSource, token: string) => {
     const provider = registry.getOnline(source)

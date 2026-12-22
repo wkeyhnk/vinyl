@@ -2402,6 +2402,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const cachedLyrics = rendererLyricsCache.get(lyricsCacheKey(track))
     const savedLyricOffset = loadTrackLyricOffset(track)
+    const previousCoverUrl = get().currentTrack?.coverUrl
     const crossfadeSec = transitionOpts?.crossfadeSec ?? 0
     const prevQueue = get().queue
     const sameQueue =
@@ -2440,7 +2441,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         currentClip: null,
         clipPlaybackActive: false,
         clipFadingOut: false,
-        playerPalette: fromDetail ? s.detailPalette : DEFAULT_PALETTE,
+        // Keep the current album palette while the next track starts. Resetting to
+        // DEFAULT_PALETTE here made the vinyl disc and backdrop flash light for a frame.
+        playerPalette: fromDetail ? s.detailPalette : s.playerPalette,
         playerTransitionOrigin: detailRect
           ? {
               left: detailRect.left,
@@ -2456,10 +2459,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     })
 
-    if (get().settings.lastSource !== track.source) {
-      void get().updateSettings({ lastSource: track.source })
-    }
-
     // Resolve the full-screen clip up-front so a clip-enabled playback can start on the
     // movie's own timeline (including intros, skits and video-only cues).
     let resolvedClip: LocalClipInfo | null = null
@@ -2473,12 +2472,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ currentClip: resolvedClip })
     }
 
-    // Extract dynamic palette for turntable backdrop + tinted vinyl
-    void extractPaletteFromUrl(track.coverUrl).then((palette) => {
-      if (!stillCurrent()) return
-      set({ playerPalette: palette })
-      syncMiniSnapshot(get(), true)
-    })
+    // Extract dynamic palette only when the artwork actually changed. Tracks from the
+    // same album keep the exact palette/backdrop with zero visual flicker.
+    if (track.coverUrl !== previousCoverUrl) {
+      void extractPaletteFromUrl(track.coverUrl).then((palette) => {
+        if (!stillCurrent()) return
+        set({ playerPalette: palette })
+        syncMiniSnapshot(get(), true)
+      })
+    }
 
     // Resolve motion cover for the currently playing album
     const nextAlbumKey = `${track.source}::${track.albumId}`

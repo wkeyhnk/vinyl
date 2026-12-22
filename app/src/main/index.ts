@@ -18,8 +18,10 @@ import { initAutoUpdater } from './updater'
 
 registerPrivilegedSchemes()
 
-// Preserve existing %APPDATA%/vinyl-player data directory while displaying brand name "Vinyl" everywhere
-const stableUserDataDir = join(app.getPath('appData'), 'vinyl-player')
+// Preserve existing %APPDATA%/vinyl-player data directory while displaying brand name "Vinyl" everywhere.
+// VINYL_USER_DATA_DIR is a test-only override so smoke tests never touch the real profile.
+const stableUserDataDir =
+  process.env.VINYL_USER_DATA_DIR?.trim() || join(app.getPath('appData'), 'vinyl-player')
 app.setName('Vinyl')
 app.setPath('userData', stableUserDataDir)
 
@@ -95,7 +97,9 @@ app.whenReady().then(async () => {
   const settings = db.getSettings()
   await applyNetworkProxy(settings)
   windowManager.createMainWindow(settings)
-  initAutoUpdater(() => windowManager?.getMainWindow() ?? null)
+  if (process.env.VINYL_DISABLE_UPDATER !== '1') {
+    initAutoUpdater(() => windowManager?.getMainWindow() ?? null)
+  }
   registry.local.initWatchers()
   // Keep the local library in sync with files added/changed while the app was closed.
   void registry.local.rescanAllFolders().catch(() => {})

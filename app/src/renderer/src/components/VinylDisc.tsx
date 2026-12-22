@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { PaletteTheme, Track, VinylMaterial } from '../../../shared/types'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { CoverArt } from './CoverArt'
@@ -46,6 +46,30 @@ function buildGrooveSpecs(): GrooveSpec[] {
 }
 
 const GROOVE_SPECS = buildGrooveSpecs()
+
+/** Keeps the previous picture-disc artwork visible until the next cover is decoded. */
+const DiscPictureCover: React.FC<{ src?: string; alt: string }> = ({ src, alt }) => {
+  const [displayedSrc, setDisplayedSrc] = useState<string | undefined>(src)
+  useEffect(() => {
+    if (!src) {
+      setDisplayedSrc(undefined)
+      return
+    }
+    if (src === displayedSrc) return
+    let cancelled = false
+    const img = new Image()
+    const apply = () => {
+      if (!cancelled) setDisplayedSrc(src)
+    }
+    img.onload = apply
+    img.onerror = apply
+    img.src = src
+    return () => {
+      cancelled = true
+    }
+  }, [src, displayedSrc])
+  return <CoverArt src={displayedSrc} alt={alt} highRes eager />
+}
 
 export const VinylDisc: React.FC<VinylDiscProps> = ({
   track,
@@ -269,7 +293,7 @@ export const VinylDisc: React.FC<VinylDiscProps> = ({
                 boxShadow: 'inset 0 0 0 2px rgba(255,255,255,0.22)'
               }}
             >
-              <CoverArt src={track.coverUrl} alt={track.title} highRes eager />
+              <DiscPictureCover src={track.coverUrl} alt={track.title} />
               <div
                 style={{
                   position: 'absolute',

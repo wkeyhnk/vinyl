@@ -1188,4 +1188,8 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Sign-in link copied": "Ссылка для входа скопирована",
  "Copy link": "Копировать ссылку",
  "If Google says the browser is unsafe, copy the link and open it in Firefox or Chrome.": "Если Google пишет, что браузер небезопасен, скопируйте ссылку и откройте её в Firefox или Chrome.",
+ "Sign-in page opened in your browser. Sign in to YouTube Music — Vinyl will connect automatically.": "Страница входа открыта в браузере. Войдите в YouTube Music — Vinyl подключится автоматически.",
+ "YouTube Music connected": "YouTube Music подключён",
+ "Вход не завершён: войдите в открывшемся браузере в YouTube Music и повторите попытку": "Вход не завершён: войдите в открывшемся браузере в YouTube Music и повторите попытку",
+ "Не удалось открыть браузер для входа в YouTube Music": "Не удалось открыть браузер для входа в YouTube Music",
 }
