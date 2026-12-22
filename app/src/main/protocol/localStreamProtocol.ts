@@ -187,6 +187,29 @@ export function mountLocalStreamProtocol(db: VinylDatabase, cache: DiskCache): v
           })
         }
 
+        if (entry.liveFactory) {
+          if (request.method === 'HEAD') {
+            return new Response(null, {
+              status: 200,
+              headers: {
+                'Content-Type': entry.mimeType,
+                'Accept-Ranges': 'none',
+                'Access-Control-Allow-Origin': '*',
+                'Cache-Control': 'no-store'
+              }
+            })
+          }
+          return new Response(entry.liveFactory(request.signal), {
+            status: 200,
+            headers: {
+              'Content-Type': entry.mimeType,
+              'Accept-Ranges': 'none',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'no-store'
+            }
+          })
+        }
+
         const upstreamHeaders: Record<string, string> = { ...entry.headers }
         const range = request.headers.get('range')
         if (range) upstreamHeaders['Range'] = range

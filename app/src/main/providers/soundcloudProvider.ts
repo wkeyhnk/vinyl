@@ -12,7 +12,7 @@ import type {
   Track
 } from '../../shared/types'
 import { BrowserWindow, session } from 'electron'
-import { execFile } from 'child_process'
+import { spawn } from 'child_process'
 import { streamProxy } from '../protocol/streamProxy'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
@@ -65,7 +65,9 @@ function mapTrack(raw: any): Track {
     artist: String(user.username ?? user.full_name ?? 'SoundCloud'),
     albumId: raw?.user?.id ? `sc-user-${raw.user.id}` : 'sc-user-unknown',
     albumTitle: 'SoundCloud',
-    duration: Math.round(Number(raw?.duration ?? raw?.full_duration ?? 0) / 1000),
+    duration: Math.round(
+      Math.max(Number(raw?.full_duration ?? 0), Number(raw?.duration ?? 0)) / 1000
+    ),
     year: raw?.created_at ? new Date(raw.created_at).getFullYear() || undefined : undefined,
     genre: raw?.genre ? String(raw.genre) : undefined,
     coverUrl: artwork(raw),
@@ -101,6 +103,7 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     profile: { userId: string; nickname: string; avatarUrl?: string }
     at: number
   } | null = null
+  private fullAlternativeCache = new Map<string, { at: number; raw: any | null }>()
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
@@ -574,16 +577,192 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return { source: 'soundcloud', keyword: q, tracks, albums: [], artists, playlists }
   }
 
+  private createHlsLiveStreamUrl(hlsUrl: string): string {
+    return streamProxy.registerLive((signal) => {
+      const ffmpeg = process.env.VINYL_FFMPEG_PATH || 'ffmpeg'
+      const child = spawn(
+        ffmpeg,
+        ['-v', 'error', '-user_agent', UA, '-i', hlsUrl, '-vn', '-f', 'mp3', '-b:a', '160k', 'pipe:1'],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      )
+      let stderr = ''
+      child.stderr.on('data', (chunk) => {
+        if (stderr.length < 600) stderr += String(chunk)
+      })
+      const kill = () => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // ignore
+        }
+      }
+      if (signal.aborted) kill()
+      else signal.addEventListener('abort', kill, { once: true })
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closed = false
+          const closeOnce = () => {
+            if (closed) return
+            closed = true
+            try {
+              controller.close()
+            } catch {
+              // ignore
+            }
+          }
+          const errorOnce = (err: Error) => {
+            if (closed) return
+            closed = true
+            try {
+              controller.error(err)
+            } catch {
+              // ignore
+            }
+          }
+          child.stdout.on('data', (chunk: Buffer) => {
+            if (closed) return
+            try {
+              controller.enqueue(new Uint8Array(chunk))
+            } catch {
+              // ignore
+            }
+          })
+          child.stdout.on('end', closeOnce)
+          child.on('error', (err) => errorOnce(err))
+          child.on('close', (code) => {
+            if (code && code !== 0) errorOnce(new Error(stderr.trim() || `ffmpeg exited ${code}`))
+            else closeOnce()
+          })
+        },
+        cancel() {
+          kill()
+        }
+      })
+    }, 'audio/mpeg')
+  }
+
+  private normalizeScText(value: string): string {
+    return String(value ?? '')
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\b(feat|ft|featuring|prod|remastered|remaster|explicit|official|video|audio|lyrics?)\b\.?/gi, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  private isSnippedRaw(raw: any): boolean {
+    if (!raw) return true
+    if (String(raw.policy ?? '').toUpperCase() === 'SNIP') return true
+    const transcodings = Array.isArray(raw?.media?.transcodings) ? raw.media.transcodings : []
+    if (transcodings.length === 0) return true
+    return transcodings.every(
+      (tr: any) => String(tr?.url ?? '').includes('/preview/') || tr?.snipped === true
+    )
+  }
+
+  private async findFullSoundCloudAlternative(track: Track, raw: any): Promise<any | null> {
+    const cached = this.fullAlternativeCache.get(track.id)
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.raw
+    const targetFullMs = Math.max(Number(raw?.full_duration ?? 0), Number(raw?.duration ?? 0))
+    const targetSec = targetFullMs > 0 ? targetFullMs / 1000 : track.duration || 0
+    const targetTitle = this.normalizeScText(track.title)
+    const targetArtist = this.normalizeScText(track.artist)
+    const queries = Array.from(
+      new Set([`${track.title} ${track.artist}`.trim(), track.title.trim()].filter(Boolean))
+    )
+    const searchResults = await Promise.all(
+      queries.map((q) => this.api('/search/tracks', { q, limit: 12 }).catch(() => null))
+    )
+    const seen = new Set<string>()
+    const candidates: Array<{ raw: any; score: number }> = []
+    for (const res of searchResults) {
+      for (const cand of Array.isArray(res?.collection) ? res.collection : []) {
+        const cid = String(cand?.id ?? '')
+        if (!cid || cid === String(track.id) || seen.has(cid)) continue
+        seen.add(cid)
+        if (String(cand?.policy ?? '').toUpperCase() === 'SNIP') continue
+        if (Array.isArray(cand?.media?.transcodings) && this.isSnippedRaw(cand)) continue
+        const candTitle = this.normalizeScText(cand?.title ?? '')
+        const candFullMs = Math.max(Number(cand?.full_duration ?? 0), Number(cand?.duration ?? 0))
+        const candSec = candFullMs / 1000
+        if (!candTitle || !targetTitle) continue
+        const titleMatch =
+          candTitle.includes(targetTitle) ||
+          targetTitle.includes(candTitle) ||
+          candTitle.endsWith(targetTitle)
+        if (!titleMatch) continue
+        if (targetSec > 15 && candSec > 15) {
+          const tolerance = Math.max(14, targetSec * 0.12)
+          if (Math.abs(candSec - targetSec) > tolerance) continue
+        }
+        const uploader = this.normalizeScText(
+          `${cand?.user?.username ?? ''} ${cand?.user?.full_name ?? ''}`
+        )
+        let score = 0
+        if (candTitle === targetTitle) score += 30
+        if (targetArtist && uploader && (uploader.includes(targetArtist) || targetArtist.includes(uploader))) {
+          score += 40
+        }
+        score -= Math.min(30, (Math.abs(candSec - targetSec) / Math.max(1, targetSec)) * 80)
+        candidates.push({ raw: cand, score })
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score)
+    let picked: any | null = null
+    // Search results already include media.transcodings in most cases, so avoid
+    // extra per-track round-trips; only fetch detail when media is absent.
+    for (const candidate of candidates.slice(0, 4)) {
+      if (Array.isArray(candidate.raw?.media?.transcodings) && candidate.raw.media.transcodings.length > 0) {
+        picked = candidate.raw
+        break
+      }
+      try {
+        const detail = await this.api(`/tracks/${encodeURIComponent(String(candidate.raw.id))}`)
+        if (!detail || this.isSnippedRaw(detail)) continue
+        picked = detail
+        break
+      } catch {
+        // try next candidate
+      }
+    }
+    this.fullAlternativeCache.set(track.id, { at: Date.now(), raw: picked })
+    return picked
+  }
+
   async resolveStreamUrl(track: Track, requestedQuality: AudioQuality): Promise<StreamResolution> {
     const cid = await this.getClientId()
     if (!cid) {
       return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'SoundCloud недоступен: не удалось получить client_id' }
     }
-    const raw = await this.api(`/tracks/${encodeURIComponent(track.id)}`)
+    let raw = await this.api(`/tracks/${encodeURIComponent(track.id)}`)
+    if (!raw) {
+      return { url: '', actualQuality: requestedQuality, requestedQuality, notice: 'SoundCloud не вернул данные трека' }
+    }
+    if (this.isSnippedRaw(raw)) {
+      const alt = await this.findFullSoundCloudAlternative(track, raw).catch(() => null)
+      if (alt) {
+        raw = alt
+      } else {
+        const loggedIn = Boolean(this.tokenData().accessToken)
+        return {
+          url: '',
+          actualQuality: requestedQuality,
+          requestedQuality,
+          isPreviewOnly: true,
+          unplayablePreview: loggedIn ? 'limited' : 'login',
+          notice: loggedIn
+            ? 'SoundCloud отдаёт только 30-секундный фрагмент для этого трека'
+            : 'Войдите в аккаунт SoundCloud, чтобы прослушать данный трек'
+        }
+      }
+    }
     const transcodings: any[] = Array.isArray(raw?.media?.transcodings) ? raw.media.transcodings : []
     const progressive = transcodings.find((t) => {
       const proto = String(t?.format?.protocol ?? '').toLowerCase()
       const preset = String(t?.preset ?? '').toLowerCase()
+      if (String(t?.url ?? '').includes('/preview/')) return false
       return proto === 'progressive' || (!proto.includes('hls') && preset.startsWith('mp3'))
     })
     if (progressive?.url) {
@@ -603,39 +782,32 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       }
     }
 
-    // HLS-only track: transcode the SoundCloud HLS stream to MP3 in memory via ffmpeg.
+    // HLS-only track: stream MP3 through ffmpeg instead of waiting for the whole
+    // track to transcode in memory, so playback starts immediately.
+    const list = Array.isArray(raw?.media?.transcodings) ? raw.media.transcodings : []
     const hlsCand =
-      transcodings.find((t) => /aac_160k|abr_sq/.test(String(t?.preset ?? ''))) ||
-      transcodings.find((t) => String(t?.format?.protocol ?? '').includes('hls') && !String(t?.format?.protocol ?? '').includes('encrypted'))
+      list.find(
+        (t: any) =>
+          /aac_160k|abr_sq/.test(String(t?.preset ?? '')) &&
+          !String(t?.url ?? '').includes('/preview/')
+      ) ||
+      list.find(
+        (t: any) =>
+          String(t?.format?.protocol ?? '').includes('hls') &&
+          !String(t?.format?.protocol ?? '').includes('encrypted') &&
+          !String(t?.url ?? '').includes('/preview/')
+      )
     if (hlsCand?.url) {
-      const resolved = await fetchJson<any>(`${hlsCand.url}?client_id=${encodeURIComponent(cid)}`, {
+      const resolved = await fetchJson<any>(`${hlsCand.url}?client_id=${cid}`, {
         headers: { 'User-Agent': UA }
       })
       const hlsUrl = typeof resolved?.url === 'string' ? resolved.url : ''
       if (hlsUrl) {
-        try {
-          const buf = await new Promise<Buffer>((resolve, reject) => {
-            execFile(
-              process.env.VINYL_FFMPEG_PATH || 'ffmpeg',
-              ['-v', 'error', '-user_agent', UA, '-i', hlsUrl, '-vn', '-f', 'mp3', '-b:a', '192k', 'pipe:1'],
-              { maxBuffer: 80 * 1024 * 1024, timeout: 180000, encoding: 'buffer' },
-              (err, stdout) => {
-                if (err) reject(err)
-                else resolve(Buffer.from(stdout))
-              }
-            )
-          })
-          if (buf.length > 4096) {
-            const proxyUrl = streamProxy.registerBuffer(buf, 'audio/mpeg')
-            return {
-              url: proxyUrl,
-              actualQuality: 'high',
-              requestedQuality,
-              format: 'mp3'
-            }
-          }
-        } catch {
-          // fall through to notice below
+        return {
+          url: this.createHlsLiveStreamUrl(hlsUrl),
+          actualQuality: 'high',
+          requestedQuality,
+          format: 'mp3'
         }
       }
     }

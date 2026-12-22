@@ -1197,4 +1197,5 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "No related playlists found": "Связанные плейлисты не найдены",
  "No related artists found": "Связанные исполнители не найдены",
  "{0} albums": "{0} альбомов",
+ "Sign in": "Войти",
 }

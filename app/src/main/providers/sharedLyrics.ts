@@ -51,20 +51,36 @@ function searchTitle(track: Track): string {
 }
 
 const CREDIT_LINE_RE =
-  /^(?:\u4f5c\u8bcd|\u4f5c\u66f2|\u7f16\u66f2|\u5236\u4f5c\u4eba|\u6df7\u97f3|\u6bcd\u5e26|\u5409\u4ed6|\u8d1d\u65af|\u9f13|\u548c\u58f0|lyrics?|composer|producer|written by|produced by|mixed|mastered)\s*[:：]/i
+  /^(?:\u4f5c\u8bcd|\u4f5c\u66f2|\u7f16\u66f2|\u5236\u4f5c\u4eba|\u6df7\u97f3|\u6bcd\u5e26|\u5409\u4ed6|\u8d1d\u65af|\u9f13|\u548c\u58f0|\u51fa\u54c1|\u76d1\u5236|\u5f55\u97f3|\u914d\u5531|producers?|writers?|composers?|lyricists?|lyrics?|samples?|mixed|mastered|produced by|written by|arranged by|arranger|vocals?|engineer(?:ed)?)\s*[:：;]/i
+
+export function isCreditLyricLine(text: string): boolean {
+  return CREDIT_LINE_RE.test(String(text ?? '').trim())
+}
+
+/** Removes credit blocks including continuation lines sharing the credit timestamp. */
+export function sanitizeSyncedLines(lines: LyricLine[]): LyricLine[] {
+  if (!Array.isArray(lines) || lines.length === 0) return []
+  const creditTimes = new Set<number>()
+  for (const line of lines) {
+    if (isCreditLyricLine(line.text)) {
+      creditTimes.add(Math.round(line.time * 100) / 100)
+    }
+  }
+  return lines.filter((line) => {
+    if (isCreditLyricLine(line.text)) return false
+    const t = Math.round(line.time * 100) / 100
+    if (creditTimes.size > 0 && creditTimes.has(t)) return false
+    return line.text.trim().length > 0
+  })
+}
 
 function parseSynced(raw: string): LyricLine[] {
   const text = String(raw ?? '').trim()
   if (!text || !SYNCED_TAG_RE.test(text)) return []
-  const parsed = parseLrc(text)
-  const lines = parsed.filter(
-    (line) =>
-      Number.isFinite(line.time) &&
-      line.time >= 0 &&
-      line.text.trim().length > 0 &&
-      !CREDIT_LINE_RE.test(line.text.trim())
+  const parsed = parseLrc(text).filter(
+    (line) => Number.isFinite(line.time) && line.time >= 0 && line.text.trim().length > 0
   )
-  return lines.length > 0 ? lines : parsed.length > 0 ? parsed : []
+  return sanitizeSyncedLines(parsed)
 }
 
 function scoreMatch(

@@ -28,7 +28,7 @@ import { openAuthUrlInBestBrowser } from './authBrowser'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
 import { readStoredLyrics, writeStoredLyrics } from './domain/lyricsStore'
 import { LyricsPrefetcher } from './lyricsPrefetch'
-import { fetchLrclibLyrics } from './providers/sharedLyrics'
+import { fetchLrclibLyrics, sanitizeSyncedLines } from './providers/sharedLyrics'
 import {
   albumHiddenKey,
   filterHiddenAlbums,
@@ -960,11 +960,17 @@ export function registerIpcHandlers(deps: {
       let res: StreamResolution
       if (track.source !== 'local' && !track.source) {
         res = { url: '', actualQuality: quality, requestedQuality: quality }
-      } else if (track.source === 'spotify' || track.source === 'soundcloud') {
-        const fullMatched = await resolveCrossSourceFullTrack(track, quality)
-        res = fullMatched ?? (await registry.get(track.source).resolveStreamUrl(track, quality))
       } else {
-        res = await registry.get(track.source).resolveStreamUrl(track, quality)
+        // Resolve the native provider first so normal full streams start without
+        // paying cross-source search latency. Only preview/missing streams search
+        // other connected sources for a full version.
+        const native = await registry.get(track.source).resolveStreamUrl(track, quality)
+        if ((native.url && !native.isPreviewOnly) || track.source === 'local') {
+          res = native
+        } else {
+          const fullMatched = await resolveCrossSourceFullTrack(track, quality).catch(() => null)
+          res = fullMatched ?? native
+        }
       }
       if (res && res.url && !res.isPreviewOnly) {
         streamResolutionCache.set(key, { at: Date.now(), res })
@@ -1021,26 +1027,47 @@ export function registerIpcHandlers(deps: {
     }
   }
 
+  const sanitizeLyricResult = (result: LyricResult): LyricResult => {
+    const cleaned = sanitizeSyncedLines(result.lines)
+    if (cleaned.length === 0) return result.lines.length === 0 ? result : { ...result, lines: [] }
+    if (cleaned.length === result.lines.length) return result
+    return { ...result, lines: cleaned }
+  }
+
   const resolveSyncedLyrics = async (track: Track): Promise<LyricResult> => {
     const legacyKey = `raw-lrc-v4::${track.source}::${track.id}`
     if (track.source === 'local') {
       const localRes = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
       if (localRes.lines.length > 0) {
-        writeStoredLyrics(db, track, localRes)
-        return localRes
+        const cleanLocal = sanitizeLyricResult(localRes)
+        writeStoredLyrics(db, track, cleanLocal)
+        return cleanLocal
       }
     }
     const mem = rawLyricsMemCache.get(legacyKey)
-    if (mem && mem.lines.length > 0) return mem
+    if (mem && mem.lines.length > 0) {
+      const cleanMem = sanitizeLyricResult(mem)
+      if (cleanMem.lines.length !== mem.lines.length) {
+        rawLyricsMemCache.set(legacyKey, cleanMem)
+        writeStoredLyrics(db, track, cleanMem)
+      }
+      if (cleanMem.lines.length > 0) return cleanMem
+    }
     const stored = readStoredLyrics(db, track)
-    if (stored.status === 'ok' && stored.result) return stored.result
+    if (stored.status === 'ok' && stored.result) {
+      const cleanStored = sanitizeLyricResult(stored.result)
+      if (cleanStored.lines.length !== stored.result.lines.length) {
+        writeStoredLyrics(db, track, cleanStored)
+      }
+      if (cleanStored.lines.length > 0) return cleanStored
+    }
     if (stored.missFresh) return { lines: [], source: 'none' }
 
     if (track.source !== 'local') {
       const diskJson = cache.getLyric(legacyKey)
       if (diskJson) {
         try {
-          const parsed = JSON.parse(diskJson) as LyricResult
+          const parsed = sanitizeLyricResult(JSON.parse(diskJson) as LyricResult)
           if (Array.isArray(parsed?.lines) && parsed.lines.length > 0) {
             rememberRawLyrics(legacyKey, parsed)
             writeStoredLyrics(db, track, parsed)
@@ -1078,6 +1105,7 @@ export function registerIpcHandlers(deps: {
         // ignore
       }
     }
+    base = sanitizeLyricResult(base)
     writeStoredLyrics(db, track, base)
     if (base.lines.length > 0) rememberRawLyrics(legacyKey, base)
     return base

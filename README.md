@@ -33,8 +33,9 @@
 - **SoundCloud sign-in** — the login window opens instantly with a loading state and a retry screen if the page cannot load, keeps OAuth popups inside the same session, and refreshes the SoundCloud client id if profile loading fails.
 - **Yandex Music sign-in** — the device-code page opens in a browser that supports Google sign-in (Firefox when Chromium is the Linux default), with copy-link/retry fallbacks if Google blocks the page.
 - **Yandex Music full playback** — stream resolution uses the classic OAuth request headers again, so Yandex returns full tracks rather than 30-second previews; preview-only streams are never cached or preloaded, and merged tracks prefer another source's full stream over a preview.
-- **Synced lyrics library** — time-synchronized LRC lyrics (no unsynced placeholders) are fetched from LRCLIB and NetEase first with Yandex as a last resort, stored in a persistent local index, and prefetched in the background for the whole library; cached lyrics appear instantly when a track starts.
+- **Synced lyrics library** — time-synchronized LRC lyrics (no unsynced placeholders) are fetched from LRCLIB and NetEase first with Yandex as a last resort, stored in a persistent local index, and prefetched in the background for the whole library; cached lyrics appear instantly when a track starts. NetEase credit blocks (Producers/Writers/Sample and continuation lines) are stripped from new and cached lyrics.
 - **Hybrid search across all sources** — search always queries every enabled source regardless of the active tab and shows tracks, albums, playlists and artists together. Duplicate recordings merge into one row with all source logos (SoundCloud, Yandex, etc.), while niche SoundCloud uploads/remixes stay separate. Clicking a source logo plays that specific source.
+- **SoundCloud full playback** — SoundCloud metadata uses full_duration, preview-only (policy SNIP) tracks automatically look for a full SoundCloud upload first, HLS streams are streamed live through ffmpeg, and if no full version exists the app offers «Войти» to sign in to SoundCloud instead of silently playing 30 seconds.
 - **Artist pages from all sources** — artist pages aggregate tracks, releases and SoundCloud playlists/uploads across connected services instead of showing only one service's limited discography.
 - **YouTube Music sign-in** — Google sign-in opens in a real browser (Firefox when Chromium is the Linux default), and Vinyl reads the signed-in YouTube Music session through `yt-dlp --cookies-from-browser`; no blocked embedded Google window.
 - **Stable playback visuals** — changing tracks keeps the current vinyl palette, cover and backdrop until the next artwork is ready. The tonearm stays on the record while a track is loading instead of swinging to park on every skip, and album sleeves use a preloaded cover stack so changing albums never flashes black. The last active library space is also restored after restarts, even after playing tracks from other sources.
@@ -111,16 +112,16 @@ Prebuilt packages are attached to the [latest release](https://github.com/wkeyhn
 
 | Package | File | Notes |
 | --- | --- | --- |
-| AppImage | `Vinyl-1.1.7-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
-| Debian package | `Vinyl-1.1.7-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
-| Windows installer | `Vinyl-1.1.7-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
-| Windows portable | `Vinyl-1.1.7-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
+| AppImage | `Vinyl-1.1.8-linux-x86_64.AppImage` | Portable, runs on most modern x86_64 Linux distributions. |
+| Debian package | `Vinyl-1.1.8-linux-amd64.deb` | For Debian, Ubuntu and their derivatives. |
+| Windows installer | `Vinyl-1.1.8-win-x64-setup.exe` | Windows 10/11 (x64) installer with Start menu and desktop shortcuts. |
+| Windows portable | `Vinyl-1.1.8-win-x64-portable.exe` | Windows 10/11 (x64) portable executable, no installation required. |
 
 **AppImage**
 
 ```bash
-chmod +x Vinyl-1.1.7-linux-x86_64.AppImage
-./Vinyl-1.1.7-linux-x86_64.AppImage
+chmod +x Vinyl-1.1.8-linux-x86_64.AppImage
+./Vinyl-1.1.8-linux-x86_64.AppImage
 ```
 
 If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
@@ -128,14 +129,14 @@ If your system blocks the Electron sandbox, launch it with `--no-sandbox`.
 **Debian / Ubuntu**
 
 ```bash
-sudo apt install ./Vinyl-1.1.7-linux-amd64.deb
+sudo apt install ./Vinyl-1.1.8-linux-amd64.deb
 ```
 
 Then start **Vinyl** from your application launcher or run `/opt/Vinyl/vinyl-player` in a terminal.
 
 **Windows 10/11**
 
-Run `Vinyl-1.1.7-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.1.7-win-x64-portable.exe` without installation.
+Run `Vinyl-1.1.8-win-x64-setup.exe` to install Vinyl with Start menu and desktop shortcuts, or launch `Vinyl-1.1.8-win-x64-portable.exe` without installation.
 
 The builds are currently unsigned, so Windows SmartScreen may show a warning — choose **More info → Run anyway**.
 

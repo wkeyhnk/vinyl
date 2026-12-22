@@ -2587,6 +2587,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       candidate: Track
       resolution: Awaited<ReturnType<NonNullable<typeof window.vinylAPI>['resolveStream']>>
     }> = []
+    const blockedPreview: Array<{
+      notice: string
+      action: { label: string; onClick: () => void } | null
+    }> = []
 
     const tryLoad = async (candidate: Track, q: AudioQuality): Promise<boolean> => {
       if (!stillCurrent()) return false
@@ -2598,6 +2602,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         return false
       }
       if (!stillCurrent()) return false
+      if (resolution?.unplayablePreview) {
+        if (blockedPreview.length === 0) {
+          blockedPreview.push({
+            notice:
+              resolution.notice ||
+              __t("The audio stream of this track is temporarily unavailable"),
+            action:
+              resolution.unplayablePreview === 'login'
+                ? {
+                    label: __t("Sign in"),
+                    onClick: () => {
+                      get().openSourceHub('soundcloud')
+                    }
+                  }
+                : null
+          })
+        }
+        return false
+      }
       if (!resolution?.url) {
         attemptErrors.push(resolution?.notice || __t("The audio stream of this track is temporarily unavailable"))
         return false
@@ -2630,13 +2653,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    for (let ci = 0; ci < candidates.length && !started; ci++) {
+    for (let ci = 0; ci < candidates.length && !started && blockedPreview.length === 0; ci++) {
       if (!stillCurrent()) return
       const candidate = candidates[ci]
       const maxAttempts = ci === 0 ? 3 : 2
       const qualities: AudioQuality[] = [requestedQuality]
       if (candidate.source !== 'local' && requestedQuality !== 'standard') qualities.push('standard')
-      for (let attempt = 0; attempt < maxAttempts && !started; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts && !started && blockedPreview.length === 0; attempt++) {
         if (!stillCurrent()) return
         const isRetry = ci > 0 || attempt > 0
         if (isRetry) {
@@ -2649,6 +2672,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (!stillCurrent()) return
         }
         for (const q of qualities) {
+          if (blockedPreview.length > 0) break
           if (!stillCurrent()) return
           if (await tryLoad(candidate, q)) {
             started = true
@@ -2660,6 +2684,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (!stillCurrent()) return
+    if (!started && blockedPreview.length > 0) {
+      const blocked = blockedPreview[0]
+      audioEngine?.stopForTrackSwitch(false)
+      set({
+        isPlaying: false,
+        playbackStatus: 'error',
+        playbackError: blocked.notice
+      })
+      get().showToast(blocked.notice, blocked.action)
+      return
+    }
     if (!started && previewFallback.length > 0) {
       const pf = previewFallback[0]
       set({

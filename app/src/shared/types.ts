@@ -303,6 +303,8 @@ export interface StreamResolution {
   isPreviewOnly?: boolean
   /** Start offset (seconds) into the full song when the stream is a VIP preview clip */
   previewStartSec?: number
+  /** When set, a preview-only stream should not be played: offer SoundCloud login or show limitation. */
+  unplayablePreview?: 'login' | 'limited'
   notice?: string
 }
 

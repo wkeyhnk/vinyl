@@ -5,6 +5,7 @@ export interface ProxiedStreamEntry {
   headers: Record<string, string>
   mimeType: string
   buffer?: Buffer
+  liveFactory?: (signal: AbortSignal) => ReadableStream<Uint8Array>
   createdAt: number
 }
 
@@ -93,6 +94,25 @@ class StreamProxyRegistry {
       url,
       headers,
       mimeType,
+      createdAt: Date.now()
+    })
+    if (this.entries.size > MAX_ENTRIES) {
+      const oldestKey = this.entries.keys().next().value
+      if (oldestKey) this.entries.delete(oldestKey)
+    }
+    return `vinyl-local://stream/${token}`
+  }
+
+  registerLive(
+    factory: (signal: AbortSignal) => ReadableStream<Uint8Array>,
+    mimeType: string
+  ): string {
+    const token = randomBytes(12).toString('hex')
+    this.entries.set(token, {
+      url: '',
+      headers: {},
+      mimeType,
+      liveFactory: factory,
       createdAt: Date.now()
     })
     if (this.entries.size > MAX_ENTRIES) {

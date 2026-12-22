@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchSyncedPublicLyrics } from '../src/main/providers/sharedLyrics'
+import { fetchSyncedPublicLyrics, sanitizeSyncedLines } from '../src/main/providers/sharedLyrics'
 import type { Track } from '../src/shared/types'
 
 const track: Track = {
@@ -86,5 +86,20 @@ describe('synced lyrics resolver', () => {
     vi.stubGlobal('fetch', fetchMock)
     const result = await fetchSyncedPublicLyrics(track, 500)
     expect(result.lines.map((l) => l.text)).toEqual(['I am a god', 'Hurry up'])
+  })
+})
+
+describe('credit line cleanup', () => {
+  it('removes NetEase producer/writer credit blocks and same-timestamp continuations', () => {
+    const cleaned = sanitizeSyncedLines([
+      { time: 0.3, text: "Producers：Kanye West/Boogz/Angel López" },
+      { time: 0.3, text: 'Writers：No Malice/Sean Leon' },
+      { time: 0.3, text: 'Bourne/Federico Vindver/Angel López/Kenny G' },
+      { time: 0.3, text: 'Sample：Costume Party(2010)—Two Door Cinema Club' },
+      { time: 0.5, text: 'Producers;Brian "All Day" Miller/Timbaland' },
+      { time: 6.28, text: 'Oh, oh, oh, oh' },
+      { time: 31.54, text: 'Use this gospel for protection' }
+    ])
+    expect(cleaned.map((l) => l.text)).toEqual(['Oh, oh, oh, oh', 'Use this gospel for protection'])
   })
 })
