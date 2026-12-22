@@ -17,7 +17,7 @@ import type { Album, Track } from '../../../shared/types'
 import { favoriteTrackKey, useAppStore } from '../store/useAppStore'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { CoverArt } from './CoverArt'
-import { HeroSpotlightTile } from './AlbumCollageView'
+import { EndlessCoverFlowPicker, HeroSpotlightTile, preloadImageUrl } from './AlbumCollageView'
 
 /* ---- Same bento engine/templates as the album wall ---- */
 interface BentoSlot {
@@ -265,6 +265,15 @@ function locationForTrackIndex(
   }
 }
 
+function hasAuthenticCover(track: Track): boolean {
+  const url = String(track.coverUrl ?? '').trim()
+  if (!url) return false
+  if (/sndcdn\.com\/avatars-|default_avatar|no_artwork|placeholder/i.test(url)) return false
+  // Yandex artist-photo fallback URLs use .p.<id> / .c.<id>; real album art uses .a.<id>.
+  if (/avatars\.yandex\.net/.test(url) && /\.[pc]\.[0-9]+(?:-|\/)|\.[pc]\.[0-9]+\//.test(url)) return false
+  return true
+}
+
 function trackAsAlbum(track: Track): Album {
   return {
     id: track.albumId || `track:${track.source}:${track.id}`,
@@ -483,6 +492,8 @@ interface TrackWallViewProps {
 export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }) => {
   const allTracksBySource = useAppStore((s) => s.allTracksBySource)
   const activeSource = useAppStore((s) => s.activeSource)
+  const spaceShelf = useAppStore((s) => s.spaces[s.activeSource]?.shelf)
+  const openAlbum = useAppStore((s) => s.openAlbum)
   const loadAllTracks = useAppStore((s) => s.loadAllTracks)
   const wallTracks = useAppStore((s) => s.wallTracks)
   const wallKeys = useAppStore((s) => s.wallKeys)
@@ -507,6 +518,12 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   const [isFocusPulsing, setIsFocusPulsing] = useState(false)
   const [cursorHidden, setCursorHidden] = useState(false)
   const [isShuffling, setIsShuffling] = useState(false)
+  const [pickerLoading, setPickerLoading] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [conveyorItems, setConveyorItems] = useState<Album[]>([])
+  const [conveyorWinnerIdx, setConveyorWinnerIdx] = useState(23)
+  const [spinGeneration, setSpinGeneration] = useState(0)
+  const lastPickedIdRef = useRef<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchResults, setSearchResults] = useState<Track[]>([])
@@ -573,10 +590,22 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     () => new Set(libraryTracks.map((t) => favoriteTrackKey(t))),
     [libraryTracks]
   )
+  const wallAlbums = useMemo(() => {
+    if (!spaceShelf) return [] as Album[]
+    return [...spaceShelf.visibleAlbums, ...spaceShelf.hiddenAlbums].filter((alb) => {
+      const t = (alb.title ?? '').trim().toLowerCase()
+      return Boolean(t) && t !== 'unknown album' && t !== 'неизвестный альбом' && t !== 'unknown'
+    })
+  }, [spaceShelf])
+
   const wallTrackList = useMemo(() => {
     const map = new Map<string, Track>()
-    for (const t of libraryTracks) map.set(favoriteTrackKey(t), t)
-    for (const t of wallTracks) map.set(favoriteTrackKey(t), t)
+    for (const t of libraryTracks) {
+      if (hasAuthenticCover(t)) map.set(favoriteTrackKey(t), t)
+    }
+    for (const t of wallTracks) {
+      if (hasAuthenticCover(t)) map.set(favoriteTrackKey(t), t)
+    }
     return Array.from(map.values())
   }, [libraryTracks, wallTracks])
 
@@ -959,6 +988,9 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
       const list = orderedTracksRef.current
       const idx = list.findIndex((t) => t.source === track.source && t.id === track.id)
       const cur = useAppStore.getState().currentTrack
+      // Playing a chosen track immediately leaves search mode so the now-playing card appears.
+      setQuery('')
+      setSearchOpen(false)
       if (cur && cur.id === track.id && cur.source === track.source) {
         void togglePlayPause()
         return
@@ -967,6 +999,13 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     },
     [playTrackList, togglePlayPause]
   )
+
+  // If playback starts from anywhere else while a wall query is open, reveal the card too.
+  useEffect(() => {
+    if (!currentKey || !query.trim()) return
+    setQuery('')
+    setSearchOpen(false)
+  }, [currentKey])
 
   const handleSelectHero = useCallback(() => {
     manualInteractUntilRef.current = 0
@@ -1197,14 +1236,70 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     glideCameraTo(3.5 * cellSize, 2.5 * cellSize, 0.16)
   }
 
-  const handleRandomTrack = () => {
-    const list = orderedTracksRef.current
-    if (list.length === 0) return
-    const idx = Math.floor(Math.random() * list.length)
-    const track = list[idx]
-    void track
-    void playTrackList(list, idx, false)
-  }
+  const closePickerModal = useCallback(() => {
+    setPickerLoading(false)
+    setPickerOpen(false)
+    setConveyorItems([])
+  }, [])
+
+  const triggerRandomPick = useCallback(async () => {
+    if (wallAlbums.length === 0 || pickerLoading) return
+    setSearchOpen(false)
+    setPickerLoading(true)
+    const TOTAL_STRIP = 28
+    const WIN_INDEX = 23
+    const winnerPool =
+      wallAlbums.length > 1 && lastPickedIdRef.current
+        ? wallAlbums.filter((a) => a.id !== lastPickedIdRef.current)
+        : wallAlbums
+    const winner = winnerPool[Math.floor(Math.random() * winnerPool.length)]
+    lastPickedIdRef.current = winner.id
+    const shuffled = [...wallAlbums].filter((a) => a.id !== winner.id)
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const tmp = shuffled[i]
+      shuffled[i] = shuffled[j]
+      shuffled[j] = tmp
+    }
+    const strip: Album[] = []
+    let fillerCursor = 0
+    for (let i = 0; i < TOTAL_STRIP; i++) {
+      if (i === WIN_INDEX || shuffled.length === 0) strip.push(winner)
+      else {
+        strip.push(shuffled[fillerCursor % shuffled.length])
+        fillerCursor++
+      }
+    }
+    const uniqueUrls = Array.from(new Set(strip.map((a) => a.coverUrl).filter(Boolean)))
+    await Promise.all(uniqueUrls.map((u) => preloadImageUrl(u, 650)))
+    setPickerLoading(false)
+    setConveyorItems(strip)
+    setConveyorWinnerIdx(WIN_INDEX)
+    setSpinGeneration((g) => g + 1)
+    setPickerOpen(true)
+  }, [wallAlbums, pickerLoading])
+
+  const openAlbumFromRoulette = useCallback(
+    (album: Album, el: HTMLElement | null) => {
+      closePickerModal()
+      const rect = el?.getBoundingClientRect()
+      void openAlbum(
+        album,
+        rect
+          ? {
+              rect: {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+                mode: 'collage'
+              }
+            }
+          : undefined
+      )
+    },
+    [closePickerModal, openAlbum]
+  )
 
   const handleMiniCardClick = () => {
     if (currentTrack) {
@@ -1284,13 +1379,13 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
 
         <button
           type="button"
-          className="collage-random-btn"
-          onClick={handleRandomTrack}
-          disabled={orderedTracks.length === 0}
-          title={__t("Pick a random track")}
+          className={`collage-random-btn ${pickerLoading ? 'spinning' : ''}`}
+          onClick={() => void triggerRandomPick()}
+          disabled={pickerLoading || wallAlbums.length === 0}
+          title={__t("Pick an album at random")}
         >
-          <Dices size={15} />
-          <span>{__t("Random track")}</span>
+          {pickerLoading ? <Loader2 size={15} /> : <Dices size={15} />}
+          <span>{pickerLoading ? __t("In preparation...") : __t("Pick one at random")}</span>
         </button>
 
         {searchOpen && searchQuery.trim().length >= 2 && (
@@ -1517,6 +1612,19 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
           <Shuffle size={16} />
         </button>
       </div>
+
+      {/* Exact same album roulette as the album wall */}
+      {pickerOpen && conveyorItems.length > 0 && (
+        <EndlessCoverFlowPicker
+          items={conveyorItems}
+          winnerIndex={conveyorWinnerIdx}
+          spinGeneration={spinGeneration}
+          loading={pickerLoading}
+          onClose={closePickerModal}
+          onRespin={() => void triggerRandomPick()}
+          onEnterAlbum={(alb, el) => openAlbumFromRoulette(alb, el)}
+        />
+      )}
     </section>
   )
 }

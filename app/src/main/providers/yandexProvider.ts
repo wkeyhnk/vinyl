@@ -69,13 +69,7 @@ function mapTrack(raw: any): Track {
     trackNo: raw?.trackPosition ? Number(raw.trackPosition.index ?? raw.trackPosition) : undefined,
     year: album?.year ? Number(album.year) : undefined,
     genre: Array.isArray(album?.genre) ? String(album.genre[0] ?? '') : undefined,
-    coverUrl: coverUrl(
-      raw?.coverUri ??
-        raw?.ogImage ??
-        album?.coverUri ??
-        raw?.artists?.[0]?.cover?.uri ??
-        raw?.artists?.[0]?.cutoutCover?.uri
-    ),
+    coverUrl: coverUrl(raw?.coverUri ?? raw?.ogImage ?? album?.coverUri),
     extra: {
       yandexId: String(raw?.id ?? raw?.realId ?? ''),
       coverUri: String(album?.coverUri ?? raw?.coverUri ?? ''),

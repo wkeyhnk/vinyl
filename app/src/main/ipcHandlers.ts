@@ -337,6 +337,34 @@ export function registerIpcHandlers(deps: {
     maxDefaultCount: 0
   })
 
+  const blockedSignature = (t: { title?: string; artist?: string }): string => {
+    const norm = (v?: string) =>
+      String(v ?? '')
+        .toLowerCase()
+        .replace(/ё/g, 'е')
+        .replace(/\b(feat|ft|featuring|remix|remake|cover|prod)\b\.?/gi, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    return `${norm(t.artist)}::${norm(t.title)}`
+  }
+  const getBlockedTrackFilter = (): { keys: Set<string>; sigs: Set<string> } => {
+    const keys = new Set<string>()
+    const sigs = new Set<string>()
+    for (const b of db.listBlockedTracks()) {
+      keys.add(`${b.source}::${b.trackId}`)
+      if (b.sig) sigs.add(b.sig)
+    }
+    return { keys, sigs }
+  }
+  const filterBlockedTracks = (tracks: Track[]): Track[] => {
+    const { keys, sigs } = getBlockedTrackFilter()
+    if (keys.size === 0 && sigs.size === 0) return tracks
+    return tracks.filter(
+      (t) => !keys.has(`${t.source}::${t.id}`) && !sigs.has(blockedSignature(t))
+    )
+  }
+
   const providerPlaylistsCacheKey = (src: MusicSource) => `provider-playlists:v2:${src}`
   const clearProviderPlaylistsCache = (src: MusicSource) => {
     try {
@@ -396,10 +424,10 @@ export function registerIpcHandlers(deps: {
   const shelfInFlight = new Map<MusicSource, Promise<AlbumShelfResult>>()
   const allTracksInFlight = new Map<LibrarySource, Promise<Track[]>>()
   const allTracksMem = new Map<LibrarySource, { at: number; tracks: Track[] }>()
-  const shelfCacheKey = (source: MusicSource) => `shelf-cache:v4:${source}`
-  const allTracksCacheKey = (source: LibrarySource) => `all-tracks-cache:v4:${source}`
+  const shelfCacheKey = (source: MusicSource) => `shelf-cache:v5:${source}`
+  const allTracksCacheKey = (source: LibrarySource) => `all-tracks-cache:v5:${source}`
   const playlistTracksCacheKey = (source: MusicSource, playlistId: string) =>
-    `all-tracks-pl:v3:${source}:${playlistId}`
+    `all-tracks-pl:v4:${source}:${playlistId}`
 
   const processProviderShelf = (
     source: MusicSource,
@@ -715,7 +743,7 @@ export function registerIpcHandlers(deps: {
       const mem = allTracksMem.get(source)
       if (mem && !force) {
         if (Date.now() - mem.at > ALL_TRACKS_FRESH_MS) scheduleAllTracksRefresh(source)
-        return mem.tracks
+        return filterBlockedTracks(mem.tracks)
       }
       const cached = db.getJsonCache<{ at: number; tracks: Track[] }>(
         allTracksCacheKey(source)
@@ -724,16 +752,32 @@ export function registerIpcHandlers(deps: {
         const at = Number(cached.value.at ?? cached.updatedAt ?? 0)
         allTracksMem.set(source, { at, tracks: cached.value.tracks })
         if (Date.now() - at > ALL_TRACKS_FRESH_MS) scheduleAllTracksRefresh(source)
-        return cached.value.tracks
+        return filterBlockedTracks(cached.value.tracks)
       }
       try {
-        return await rebuildAllTracks(source)
+        return filterBlockedTracks(await rebuildAllTracks(source))
       } catch {
-        return cached?.value?.tracks ?? []
+        return filterBlockedTracks(cached?.value?.tracks ?? [])
       }
     }
   )
 
+  ipcMain.handle('library:listBlockedTracks', () => db.listBlockedTracks())
+  ipcMain.handle('library:blockTrack', (_e, track: Track) => {
+    if (!track || !track.id) return { ok: false }
+    db.blockTrack(track, blockedSignature(track))
+    // Remove from every local Vinyl playlist (including Favorites).
+    for (const pl of db.listVinylPlaylists()) {
+      db.removeTrackFromVinylPlaylist(pl.id, track.source, track.id)
+    }
+    windowManager.emitLibraryChanged(track.source)
+    return { ok: true }
+  })
+  ipcMain.handle('library:unblockTrack', (_e, source: MusicSource, trackId: string) => {
+    db.unblockTrack(source, trackId)
+    windowManager.emitLibraryChanged(source)
+    return { ok: true }
+  })
   ipcMain.handle('library:listWallTracks', () => db.listWallTracks())
   ipcMain.handle('library:addWallTrack', (_e, track: Track) => {
     const added = db.addWallTrack(track)
@@ -1098,7 +1142,9 @@ export function registerIpcHandlers(deps: {
     const cleanResult = (res: SearchResult): SearchResult => ({
       ...res,
       albums: filterHiddenAlbums(res.albums, hiddenKeys),
-      tracks: res.tracks.filter((t) => !isTrackHiddenByAlbum(t, hiddenKeys, hiddenAlbumIds)),
+      tracks: filterBlockedTracks(
+        res.tracks.filter((t) => !isTrackHiddenByAlbum(t, hiddenKeys, hiddenAlbumIds))
+      ),
       playlists: filterHiddenPlaylists(res.playlists ?? [], hiddenKeys)
     })
     if (source !== 'all') {

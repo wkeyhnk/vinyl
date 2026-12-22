@@ -348,7 +348,7 @@ function pickBlockSlotAlbum(
   return albums[hashCoord(tx, ty, slotAlbumIdx, seed) % len]
 }
 
-function preloadImageUrl(url?: string, timeoutMs = 650): Promise<void> {
+export function preloadImageUrl(url?: string, timeoutMs = 650): Promise<void> {
   const resolved = resolveCrispCoverUrl(url)
   if (!resolved) return Promise.resolve()
   return new Promise((resolve) => {
@@ -1089,7 +1089,7 @@ interface EndlessCoverFlowPickerProps {
   onEnterAlbum: (album: Album, el: HTMLElement | null) => void
 }
 
-const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
+export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
   items,
   winnerIndex,
   spinGeneration,

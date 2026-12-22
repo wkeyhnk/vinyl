@@ -152,6 +152,12 @@ const vinylAPI = {
     ipcRenderer.invoke('library:getAlbumShelf', source, Boolean(force)),
   getAllTracks: (source: LibrarySource, force?: boolean): Promise<Track[]> =>
     ipcRenderer.invoke('library:getAllTracks', source, Boolean(force)),
+  listBlockedTracks: (): Promise<Array<{ key: string; source: MusicSource; trackId: string; sig: string; title?: string; artist?: string }>> =>
+    ipcRenderer.invoke('library:listBlockedTracks'),
+  blockTrack: (track: Track): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('library:blockTrack', track),
+  unblockTrack: (source: MusicSource, trackId: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('library:unblockTrack', source, trackId),
   listWallTracks: (): Promise<Track[]> => ipcRenderer.invoke('library:listWallTracks'),
   addWallTrack: (track: Track): Promise<{ ok: boolean; added: boolean }> =>
     ipcRenderer.invoke('library:addWallTrack', track),

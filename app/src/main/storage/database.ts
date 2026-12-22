@@ -239,6 +239,18 @@ export class VinylDatabase {
         added_at INTEGER NOT NULL,
         PRIMARY KEY (source, track_id)
       );
+
+      CREATE TABLE IF NOT EXISTS blocked_tracks (
+        key TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        sig TEXT NOT NULL,
+        title TEXT,
+        artist TEXT,
+        cover_url TEXT,
+        added_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_blocked_tracks_sig ON blocked_tracks(sig);
     `)
     // Lightweight forward-only column migrations for existing profiles.
     const playlistColumns = new Set<string>()
@@ -1181,6 +1193,45 @@ export class VinylDatabase {
 
   removeWallTrack(source: MusicSource, trackId: string): void {
     this.db.run('DELETE FROM wall_tracks WHERE source = ? AND track_id = ?', [source, trackId])
+    this.persistNow()
+  }
+
+  // ---- Personal local blocklist (hide unwanted tracks only for this profile) ----
+
+  listBlockedTracks(): Array<{ key: string; source: MusicSource; trackId: string; sig: string; title?: string; artist?: string; coverUrl?: string; addedAt: number }> {
+    const stmt = this.db.prepare('SELECT * FROM blocked_tracks ORDER BY added_at DESC')
+    const out: Array<{ key: string; source: MusicSource; trackId: string; sig: string; title?: string; artist?: string; coverUrl?: string; addedAt: number }> = []
+    while (stmt.step()) {
+      const r = stmt.getAsObject()
+      out.push({
+        key: String(r.key),
+        source: String(r.source) as MusicSource,
+        trackId: String(r.track_id),
+        sig: String(r.sig),
+        title: r.title != null ? String(r.title) : undefined,
+        artist: r.artist != null ? String(r.artist) : undefined,
+        coverUrl: r.cover_url != null ? String(r.cover_url) : undefined,
+        addedAt: Number(r.added_at ?? 0)
+      })
+    }
+    stmt.free()
+    return out
+  }
+
+  blockTrack(track: Track, sig: string): void {
+    if (!track || !track.id || !track.source) return
+    const key = `${track.source}::${track.id}`
+    this.db.run(
+      `INSERT INTO blocked_tracks (key, source, track_id, sig, title, artist, cover_url, added_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET sig = excluded.sig, title = excluded.title, artist = excluded.artist, cover_url = excluded.cover_url`,
+      [key, track.source, track.id, sig, track.title, track.artist, track.coverUrl ?? null, Date.now()]
+    )
+    this.persistNow()
+  }
+
+  unblockTrack(source: MusicSource, trackId: string): void {
+    this.db.run('DELETE FROM blocked_tracks WHERE source = ? AND track_id = ?', [source, trackId])
     this.persistNow()
   }
 

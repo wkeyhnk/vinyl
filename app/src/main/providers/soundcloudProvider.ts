@@ -69,8 +69,8 @@ a{display:inline-flex;align-items:center;padding:10px 22px;border-radius:999px;t
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
 }
 
-function artwork(raw: any, size = 't500x500'): string | undefined {
-  const url = raw?.artwork_url || raw?.avatar_url || raw?.user?.avatar_url
+function artwork(raw: any, size = 't500x500', allowAvatar = true): string | undefined {
+  const url = raw?.artwork_url || (allowAvatar ? raw?.avatar_url || raw?.user?.avatar_url : undefined)
   if (!url) return undefined
   return String(url).replace(/-(large|t300x300|badge|small|crop)\./, `-${size}.`)
 }
@@ -89,7 +89,7 @@ function mapTrack(raw: any): Track {
     ),
     year: raw?.created_at ? new Date(raw.created_at).getFullYear() || undefined : undefined,
     genre: raw?.genre ? String(raw.genre) : undefined,
-    coverUrl: artwork(raw),
+    coverUrl: artwork(raw, 't500x500', false),
     extra: {
       permalinkUrl: String(raw?.permalink_url ?? ''),
       rawId: String(raw?.id ?? ''),
