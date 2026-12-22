@@ -12,11 +12,12 @@ import type {
   Track
 } from '../../shared/types'
 import { BrowserWindow, session } from 'electron'
-import { spawn } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import { streamProxy } from '../protocol/streamProxy'
 import { buildExploreFeed, fetchJson, makeAlbum, shelfFromTracks } from './helpers'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import { applyCurrentProxyToSession, getSubprocessProxyUrl } from '../networkProxy'
+import { resolveFfmpegPath } from '../utils/ffmpeg'
 import type { OnlineMusicProvider, ProviderContext } from './types'
 
 const API = 'https://api-v2.soundcloud.com'
@@ -24,6 +25,25 @@ const UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 const SC_LOGIN_PARTITION = 'persist:soundcloud-login'
 const SC_SIGNIN_URL = 'https://soundcloud.com/signin'
+const ffmpegReadyCache = new Map<string, boolean>()
+
+function isFfmpegReady(ffmpegPath: string): boolean {
+  const cached = ffmpegReadyCache.get(ffmpegPath)
+  if (cached !== undefined) return cached
+  let ready = false
+  try {
+    const probe = spawnSync(ffmpegPath, ['-version'], {
+      timeout: 5000,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    ready = probe.status === 0
+  } catch {
+    ready = false
+  }
+  ffmpegReadyCache.set(ffmpegPath, ready)
+  return ready
+}
 
 function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 12000): Promise<Response> {
   const controller = new AbortController()
@@ -729,10 +749,10 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return { source: 'soundcloud', keyword: q, tracks, albums: [], artists, playlists }
   }
 
-  private createHlsLiveStreamUrl(hlsUrl: string, cacheKey: string): string {
+  private createHlsLiveStreamUrl(hlsUrl: string, cacheKey: string, ffmpegPath?: string): string {
     const diskCache = this.ctx.cache
     return streamProxy.registerLive((signal) => {
-      const ffmpeg = process.env.VINYL_FFMPEG_PATH || 'ffmpeg'
+      const ffmpeg = ffmpegPath || resolveFfmpegPath()
       const proxyUrl = getSubprocessProxyUrl()
       const child = spawn(
         ffmpeg,
@@ -817,7 +837,9 @@ export class SoundCloudProvider implements OnlineMusicProvider {
             }
           })
           child.stdout.on('end', closeOnce)
-          child.on('error', (err) => errorOnce(err))
+          child.on('error', (err) =>
+            errorOnce(new Error(`FFmpeg unavailable (${ffmpeg}): ${err.message}`))
+          )
           child.on('close', (code) => {
             if (!cancelled && code === 0 && totalBytes > 4096 && totalBytes <= MAX_CACHE_BYTES) {
               try {
@@ -827,8 +849,17 @@ export class SoundCloudProvider implements OnlineMusicProvider {
               }
             }
             chunks.length = 0
-            if (code && code !== 0) errorOnce(new Error(stderr.trim() || `ffmpeg exited ${code}`))
-            else closeOnce()
+            if (code && code !== 0) {
+              errorOnce(
+                new Error(
+                  stderr.trim().toLowerCase().includes('enoent')
+                    ? `FFmpeg unavailable (${ffmpeg}): ${stderr.trim()}`
+                    : stderr.trim() || `ffmpeg exited ${code}`
+                )
+              )
+            } else {
+              closeOnce()
+            }
           })
         },
         cancel() {
@@ -1018,8 +1049,17 @@ export class SoundCloudProvider implements OnlineMusicProvider {
       })
       const hlsUrl = typeof resolved?.url === 'string' ? resolved.url : ''
       if (hlsUrl) {
+        const ffmpegPath = resolveFfmpegPath()
+        if (!isFfmpegReady(ffmpegPath)) {
+          return {
+            url: '',
+            actualQuality: requestedQuality,
+            requestedQuality,
+            notice: 'FFmpeg не найден на этом компьютере — переустановите Vinyl или установите FFmpeg'
+          }
+        }
         return {
-          url: this.createHlsLiveStreamUrl(hlsUrl, cacheKey),
+          url: this.createHlsLiveStreamUrl(hlsUrl, cacheKey, ffmpegPath),
           actualQuality: 'high',
           requestedQuality,
           format: 'mp3'

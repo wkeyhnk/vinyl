@@ -2,7 +2,13 @@ import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SlidersHorizontal, Sparkles } from 'lucide-react'
-import { findActiveLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
+import {
+  findActiveLyricIndex,
+  findPreviewLyricIndex,
+  getLineVocalEndTime,
+  getVisibleTranslation
+} from '../../../shared/lrcParser'
+import { getLyricPreviewVisual } from '../utils/lyricPreview'
 import type {
   BackdropStyle,
   ClockScreensaverStyle,
@@ -225,14 +231,25 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
     () => (rendered && lines.length > 0 ? findActiveLyricIndex(lines, smoothTime) : -1),
     [rendered, lines, smoothTime]
   )
-  const activeLine = activeIdx >= 0 ? lines[activeIdx] : lines[0] ?? null
+  const activeLine =
+    activeIdx >= 0 && lines[activeIdx]?.text?.trim() ? lines[activeIdx] : null
+  const previewIdx = useMemo(
+    () => (rendered && activeIdx < 0 && lines.length > 0 ? findPreviewLyricIndex(lines, smoothTime) : -1),
+    [rendered, activeIdx, lines, smoothTime]
+  )
+  const previewLine =
+    !activeLine && previewIdx >= 0 && lines[previewIdx]?.text?.trim()
+      ? lines[previewIdx]
+      : null
+  const displayLine = activeLine ?? previewLine
+  const previewVisual = useMemo(() => getLyricPreviewVisual(palette), [palette])
   const fallbackTokens = useMemo(
     () => (activeLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
     [activeLine]
   )
   const lineEndTime = useMemo(() => {
-    if (!activeLine) return 0
-    return activeIdx >= 0 ? getLineVocalEndTime(lines, activeIdx, duration) : activeLine.time + 4.5
+    if (!activeLine || activeIdx < 0) return 0
+    return getLineVocalEndTime(lines, activeIdx, duration)
   }, [activeLine, activeIdx, lines, duration])
 
   if (!rendered) return null
@@ -481,20 +498,35 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
       </div>
 
       {/* Pure Minimalist Live Karaoke Lyric Strip (toggleable in customizer popover) */}
-      {showLyrics && activeLine && (
-        <div className="clock-depth-footer">
-          <div className="clock-depth-lyric">
-            <div className="clock-depth-lyric-main apple-lyric-main karaoke-lit">
-              <span style={{ color: activeIdx >= 0 ? '#ffffff' : 'rgba(255,255,255,0.52)' }}>
-                {activeLine.text}
+      {showLyrics && displayLine && (() => {
+        const previewing = !activeLine
+        const translation = showTranslation ? getVisibleTranslation(displayLine) : undefined
+        return (
+        <div
+          key={previewing ? `preview-${previewIdx}` : 'active'}
+          className={`clock-depth-footer ${previewing ? 'is-preview' : ''}`}
+        >
+          <div className={`clock-depth-lyric ${previewing ? 'is-preview' : ''}`}>
+            <div
+              className={`clock-depth-lyric-main apple-lyric-main ${activeLine ? 'karaoke-lit' : 'is-preview'}`}
+              style={previewing ? previewVisual.style : undefined}
+            >
+              <span style={{ color: previewing ? previewVisual.color : '#ffffff' }}>
+                {displayLine.text}
               </span>
             </div>
-            {showTranslation && activeLine.translation && (
-              <div className="clock-depth-lyric-trans">{activeLine.translation}</div>
+            {translation && (
+              <div
+                className="clock-depth-lyric-trans"
+                style={previewing ? { color: previewVisual.color, opacity: 0.62 } : undefined}
+              >
+                {translation}
+              </div>
             )}
           </div>
         </div>
-      )}
+        )
+      })()}
     </div>,
     document.body
   )

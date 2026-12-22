@@ -152,7 +152,7 @@ npm run package:linux   # AppImage + deb
 npm run package:win     # NSIS installer + portable exe
 ```
 
-The Linux build produces `app/dist/Vinyl-<version>-linux-x86_64.AppImage` and `app/dist/Vinyl-<version>-linux-amd64.deb`; the Windows build produces `app/dist/Vinyl-<version>-win-x64-setup.exe` and `app/dist/Vinyl-<version>-win-x64-portable.exe`.
+The Linux build produces `app/dist/Vinyl-<version>-linux-x86_64.AppImage` and `app/dist/Vinyl-<version>-linux-amd64.deb`; the Windows build produces `app/dist/Vinyl-<version>-win-x64-setup.exe` and `app/dist/Vinyl-<version>-win-x64-portable.exe`. The Windows packaging step downloads a pinned LGPL static `ffmpeg.exe` into `app/build/ffmpeg/win32-x64/` (cached, SHA-256 verified) and embeds it into `resources/ffmpeg/ffmpeg.exe` for SoundCloud HLS playback.
 
 For development:
 
@@ -167,7 +167,7 @@ npm run dev
 - **YouTube Music** — searches the YouTube Music catalog (songs and albums, without regular YouTube videos). Requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows; install it from your distribution's package manager or from the [yt-dlp releases](https://github.com/yt-dlp/yt-dlp)). Override the binary path with `VINYL_YTDLP_PATH`. Sign in through the app to load your liked music and playlists; without sign-in the catalog remains available.
 - **Yandex Music** — sign in through the app with the Yandex confirmation code, or paste a Yandex Music OAuth token in the Sources window (a [token helper](https://ym-token.marshal.dev/) link is built in); without an account only 30-second previews are available.
 - **Spotify** — sign in through the official Spotify page in a separate window; Vinyl plays the official preview stream and looks for the full track in your other connected sources.
-- **SoundCloud** — sign in through the app to load your likes and playlists; works without sign-in as well. Progressive streams play directly and HLS streams are transcoded with `ffmpeg` (must be installed on your system).
+- **SoundCloud** — sign in through the app to load your likes and playlists; works without sign-in as well. Progressive streams play directly, and HLS streams are transcoded with `ffmpeg` (bundled in Windows builds; on Linux install `ffmpeg` or set `VINYL_FFMPEG_PATH`).
 - **VK Music** — sign in through the app to load your music library, playlists and recent tracks; audio streams through VK's web music endpoint.
 - **Custom source** — Subsonic/Navidrome (OpenSubsonic) or a JSON API exposing `/albums`, `/playlists`, `/search?q=`, `/stream/:id` and optionally `/lyrics/:id`.
 

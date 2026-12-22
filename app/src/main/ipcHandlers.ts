@@ -29,6 +29,7 @@ import { ensureBilingualLyrics } from './domain/lyricTranslator'
 import { readStoredLyrics, writeStoredLyrics } from './domain/lyricsStore'
 import { LyricsPrefetcher } from './lyricsPrefetch'
 import { fetchLrclibLyrics, sanitizeSyncedLines } from './providers/sharedLyrics'
+import { lyricsTextEqual } from '../shared/lrcParser'
 import {
   albumHiddenKey,
   filterHiddenAlbums,
@@ -40,6 +41,7 @@ import {
   buildUnifiedShelf,
   mergeAlbums,
   mergePlaylists,
+  mergeSavedAlbumsIntoShelf,
   mergeSearchResults,
   mergeTracks
 } from './domain/unifiedLibrary'
@@ -105,8 +107,13 @@ export function registerIpcHandlers(deps: {
       if (!line || typeof line.text !== 'string') return line
       const typed = line.text.trim()
       const ru = ruMap && typed ? ruMap[typed] : undefined
-      if (ru && ru !== typed) return { ...line, translation: ru }
-      if (line.translation && !hasCyrillic(line.translation)) return { ...line, translation: undefined }
+      if (ru && !lyricsTextEqual(typed, ru)) return { ...line, translation: ru }
+      if (
+        line.translation &&
+        (!hasCyrillic(line.translation) || lyricsTextEqual(line.text, line.translation))
+      ) {
+        return { ...line, translation: undefined }
+      }
       return line
     })
 
@@ -383,9 +390,23 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('library:getAlbumShelf', async (_e, source: LibrarySource) => {
     const hiddenKeys = getHiddenKeys()
     const disabled = getDisabledSources()
+    const savedAlbums = db.listSavedAlbums()
     if (source !== 'all') {
       if (disabled.has(source)) return emptyShelf(source)
-      const shelf = await registry.get(source).getAlbumShelf()
+      const savedForSource = savedAlbums.filter((a) => a.source === source)
+      let shelf: AlbumShelfResult
+      try {
+        shelf = await registry.get(source).getAlbumShelf()
+      } catch (err) {
+        if (savedForSource.length === 0) throw err
+        shelf = emptyShelf(source)
+      }
+      // Saved external albums are part of the user's library even when the
+      // provider is signed out or its own shelf does not list them.
+      shelf =
+        savedForSource.length > 0
+          ? mergeSavedAlbumsIntoShelf(shelf, savedForSource)
+          : shelf
       enqueueShelfLyrics(shelf)
       return filterShelfForHidden(shelf, hiddenKeys)
     }
@@ -394,6 +415,11 @@ export function registerIpcHandlers(deps: {
       connected.map(async (src) => ({ source: src, shelf: await registry.get(src).getAlbumShelf() }))
     )
     const groups: Array<{ source: MusicSource; albums: Album[] }> = []
+    // Put saved albums first so untouched saved releases win tie-break ordering
+    // inside the unified shelf while still respecting play-count ranking.
+    for (const saved of savedAlbums) {
+      groups.push({ source: saved.source, albums: [saved] })
+    }
     for (const item of settled) {
       if (item.status !== 'fulfilled') continue
       const { source: src, shelf } = item.value
@@ -586,7 +612,23 @@ export function registerIpcHandlers(deps: {
       return []
     }
   )
-  ipcMain.handle('library:getAlbumDetail', async (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
+  const resolveAlbumDetail = async (
+    source: LibrarySource,
+    albumId: string,
+    hintAlbum?: Album
+  ): Promise<Album | null> => {
+    // Saved albums are self-contained: prefer the stored release and its full
+    // track list so it opens offline and survives provider/library changes.
+    const saved =
+      source !== 'all'
+        ? db.getSavedAlbum(source, albumId)
+        : hintAlbum
+          ? db.getSavedAlbum(hintAlbum.source, hintAlbum.id)
+          : null
+    if (saved) {
+      if (saved.tracks?.length) enqueueLyrics(saved.tracks)
+      return saved
+    }
     if (source === 'all' || hintAlbum?.isMerged) {
       if (hintAlbum?.tracks?.length) {
         enqueueLyrics(hintAlbum.tracks)
@@ -654,7 +696,12 @@ export function registerIpcHandlers(deps: {
     const album = await registry.get(source).getAlbumDetail(albumId, hintAlbum)
     if (album?.tracks?.length) enqueueLyrics(album.tracks)
     return album
+  }
+
+  ipcMain.handle('library:getAlbumDetail', async (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
+    return resolveAlbumDetail(source, albumId, hintAlbum)
   })
+  ipcMain.handle('library:listSavedAlbums', () => db.listSavedAlbums())
   ipcMain.handle('library:getPlaylistTracks', async (_e, source: MusicSource, playlistId: string) => {
     const tracks = playlistId.startsWith('vinyl-pl-')
       ? db.getVinylPlaylistTracks(playlistId)
@@ -735,7 +782,7 @@ export function registerIpcHandlers(deps: {
       return filterDetail(rawDetail)
     }
   )
-  ipcMain.handle('library:search', async (_e, source: LibrarySource, keyword: string): Promise<SearchResult> => {
+  ipcMain.handle('library:search', async (_e, source: LibrarySource, keyword: string, allowedSources?: MusicSource[]): Promise<SearchResult> => {
     const hiddenKeys = getHiddenKeys()
     const hiddenAlbumIds = getHiddenAlbumIds()
     const cleanResult = (res: SearchResult): SearchResult => ({
@@ -752,7 +799,10 @@ export function registerIpcHandlers(deps: {
       enqueueLyrics(single.tracks)
       return single
     }
-    const connected = await getConnectedSources()
+    const allowedSet = Array.isArray(allowedSources) ? new Set(allowedSources) : null
+    const connected = (await getConnectedSources()).filter(
+      (src) => !allowedSet || allowedSet.has(src)
+    )
     const settled = await Promise.allSettled(
       connected.map(async (src) => ({
         source: src,
@@ -1184,10 +1234,22 @@ export function registerIpcHandlers(deps: {
     }
   }
 
-  const sanitizeLyricResult = (result: LyricResult): LyricResult => {
-    const cleaned = sanitizeSyncedLines(result.lines)
+  const sanitizeLyricResult = (result: LyricResult, track?: Track): LyricResult => {
+    const cleaned = sanitizeSyncedLines(result.lines, track)
     if (cleaned.length === 0) return result.lines.length === 0 ? result : { ...result, lines: [] }
-    if (cleaned.length === result.lines.length) return result
+    const same =
+      cleaned.length === result.lines.length &&
+      cleaned.every((line, i) => {
+        const prev = result.lines[i]
+        return (
+          line.text === prev.text &&
+          line.translation === prev.translation &&
+          line.time === prev.time &&
+          line.endTime === prev.endTime &&
+          line.words === prev.words
+        )
+      })
+    if (same) return result
     return { ...result, lines: cleaned }
   }
 
@@ -1196,25 +1258,25 @@ export function registerIpcHandlers(deps: {
     if (track.source === 'local') {
       const localRes = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
       if (localRes.lines.length > 0) {
-        const cleanLocal = sanitizeLyricResult(localRes)
+        const cleanLocal = sanitizeLyricResult(localRes, track)
         writeStoredLyrics(db, track, cleanLocal)
         return cleanLocal
       }
     }
     const mem = rawLyricsMemCache.get(memKey)
     if (mem && mem.lines.length > 0) {
-      const cleanMem = sanitizeLyricResult(mem)
+      const cleanMem = sanitizeLyricResult(mem, track)
       if (cleanMem.lines.length === 0) {
         rawLyricsMemCache.delete(memKey)
       } else {
-        if (cleanMem.lines.length !== mem.lines.length) rawLyricsMemCache.set(memKey, cleanMem)
+        if (cleanMem !== mem) rawLyricsMemCache.set(memKey, cleanMem)
         return cleanMem
       }
     }
     const stored = readStoredLyrics(db, track)
     if (stored.status === 'ok' && stored.result) {
-      const cleanStored = sanitizeLyricResult(stored.result)
-      if (cleanStored.lines.length !== stored.result.lines.length) {
+      const cleanStored = sanitizeLyricResult(stored.result, track)
+      if (cleanStored !== stored.result) {
         writeStoredLyrics(db, track, cleanStored)
       }
       if (cleanStored.lines.length > 0) return cleanStored
@@ -1247,7 +1309,7 @@ export function registerIpcHandlers(deps: {
         // ignore
       }
     }
-    base = sanitizeLyricResult(base)
+    base = sanitizeLyricResult(base, track)
     // Do not store a long negative cache for a source error; only a successful empty
     // answer is cached as "none". writeStoredLyrics handles both consistently.
     writeStoredLyrics(db, track, base)
@@ -1352,10 +1414,14 @@ export function registerIpcHandlers(deps: {
     } else {
       base = await resolveSyncedLyrics(track)
     }
+    base = sanitizeLyricResult(base, track)
     if (isLocal) {
       const ruMap = loadRuLinesMapForFile(track.filePath)
       if (ruMap) {
-        return { ...base, lines: applyRuTranslations(base.lines, ruMap) }
+        return sanitizeLyricResult(
+          { ...base, lines: applyRuTranslations(base.lines, ruMap) },
+          track
+        )
       }
     }
     const translated = await ensureBilingualLyrics(
@@ -1364,7 +1430,10 @@ export function registerIpcHandlers(deps: {
       cache,
       Boolean(fastCacheOnly) || localOnly(track.source)
     )
-    return { ...translated, lines: applyRuTranslations(translated.lines, null) }
+    return sanitizeLyricResult(
+      { ...translated, lines: applyRuTranslations(translated.lines, null) },
+      track
+    )
   })
   ipcMain.handle('library:recordPlay', (_e, source: MusicSource, trackId: string) => {
     return db.incrementPlayCount(source, trackId)
@@ -1387,11 +1456,58 @@ export function registerIpcHandlers(deps: {
     return { ok: false, liked: !targetLiked, synced: false, message: tm('The current audio source does not support simultaneous likes.') }
   })
   ipcMain.handle('library:toggleCollectAlbum', async (_e, album: Album, targetCollected: boolean) => {
-    const provider = registry.get(album.source)
-    if (provider.toggleCollectAlbum) {
-      return provider.toggleCollectAlbum(album, targetCollected)
+    if (!album || !album.id || !album.source || (album.source as string) === 'all') {
+      return { ok: false, collected: !targetCollected, synced: false, message: tm('Could not load album tracks') }
     }
-    return { ok: false, collected: !targetCollected, synced: false, message: tm('The current audio source does not currently support collection album synchronization.') }
+    if (!targetCollected) {
+      db.removeSavedAlbum(album.source, album.id)
+      return { ok: true, collected: false, synced: true, message: tm('Removed from library') }
+    }
+    try {
+      let full: Album | null = db.getSavedAlbum(album.source, album.id)
+      if (!full) {
+        if (album.tracks && album.tracks.length > 0 && album.tracklistComplete !== false) {
+          full = album
+        } else {
+          full = await resolveAlbumDetail(album.source, album.id, album)
+        }
+      }
+      if (!full || !Array.isArray(full.tracks) || full.tracks.length === 0) {
+        return { ok: false, collected: false, synced: false, message: tm('Could not load album tracks') }
+      }
+      const tracks = full.tracks
+      const complete = full.tracklistComplete !== false
+      const isSingle =
+        typeof full.isSingle === 'boolean' ? full.isSingle : complete && tracks.length === 1
+      const saved: Album = {
+        ...album,
+        ...full,
+        id: album.id,
+        source: album.source,
+        title: full.title || album.title,
+        artist: full.artist || album.artist,
+        coverUrl: full.coverUrl ?? album.coverUrl,
+        tracks,
+        tracklistComplete: complete,
+        trackCount: complete ? Math.max(full.trackCount || 0, tracks.length) : 0,
+        isSingle,
+        isExplicitlyCollected: true
+      }
+      try {
+        db.unhideLibraryItem(albumHiddenKey(saved))
+      } catch {
+        // ignore hidden-row cleanup failure
+      }
+      db.saveAlbum(saved)
+      return { ok: true, collected: true, synced: true, message: tm('Added to library'), album: saved }
+    } catch {
+      return {
+        ok: false,
+        collected: false,
+        synced: false,
+        message: tm('Failed to add album to library')
+      }
+    }
   })
   ipcMain.handle('library:addTrackToPlaylist', async (_e, playlist: Playlist, track: Track) => {
     if (playlist.isVinylPlaylist) {
@@ -1517,8 +1633,11 @@ export function registerIpcHandlers(deps: {
               if (!line || typeof line !== 'object') return line
               const text = typeof line.text === 'string' ? line.text.trim() : ''
               const ru = ruMap && text ? ruMap[text] : undefined
-              if (ru && ru !== text && !hasCyrillic(typeof line.translation === 'string' ? line.translation : '')) {
+              if (ru && !lyricsTextEqual(text, ru) && !hasCyrillic(typeof line.translation === 'string' ? line.translation : '')) {
                 return { ...line, translation: ru }
+              }
+              if (typeof line.translation === 'string' && lyricsTextEqual(text, line.translation)) {
+                return { ...line, translation: undefined }
               }
               return line
             })

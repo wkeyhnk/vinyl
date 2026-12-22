@@ -2,12 +2,15 @@ import { t as __t } from '../i18n'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   findActiveLyricIndex,
+  findPreviewLyricIndex,
   findPreviousLyricIndex,
-  getLineVocalEndTime
+  getLineVocalEndTime,
+  getVisibleTranslation
 } from '../../../shared/lrcParser'
-import type { LyricLine } from '../../../shared/types'
+import type { LyricLine, PaletteTheme } from '../../../shared/types'
 import { getExactLyricClock, useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
+import { getLyricPreviewVisual } from '../utils/lyricPreview'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 
 interface LyricsOverlayProps {
@@ -16,6 +19,7 @@ interface LyricsOverlayProps {
   duration: number
   isPlaying: boolean
   isDarkText: boolean
+  palette?: PaletteTheme | null
   active: boolean
   showTranslation: boolean
   onSeek: (timeSec: number) => void
@@ -282,6 +286,7 @@ interface StageLyricsRibbonProps {
   duration: number
   isPlaying: boolean
   showTranslation: boolean
+  palette?: PaletteTheme | null
   dockExpanded?: boolean
   onClick?: () => void
   solidHighlight?: boolean
@@ -296,6 +301,7 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
   duration,
   isPlaying,
   showTranslation,
+  palette = null,
   dockExpanded = false,
   onClick,
   solidHighlight = true,
@@ -304,45 +310,58 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
 }) => {
   const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, lines.length > 0)
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
-  const activeLine = activeIdx >= 0 ? lines[activeIdx] : lines[0]
+  const activeLine =
+    activeIdx >= 0 && lines[activeIdx]?.text?.trim() ? lines[activeIdx] : null
+  const previewIdx = useMemo(
+    () => (activeIdx < 0 ? findPreviewLyricIndex(lines, smoothTime) : -1),
+    [activeIdx, lines, smoothTime]
+  )
+  const previewLine =
+    activeIdx < 0 && previewIdx >= 0 && lines[previewIdx]?.text?.trim()
+      ? lines[previewIdx]
+      : null
+  const previewVisual = useMemo(() => getLyricPreviewVisual(palette), [palette])
 
   const tokens = useMemo(
     () => (activeLine && !plainLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
     [activeLine, plainLine]
   )
 
-  const nextLine = useMemo(() => {
-    if (!showNextLine || activeIdx < 0) return null
-    for (let i = activeIdx + 1; i < lines.length; i++) {
-      if (lines[i]?.text?.trim()) return lines[i]
-    }
-    return null
-  }, [lines, activeIdx, showNextLine])
-
   // Smooth centered vertical reel transition for the player stage lyric.
   const [outIdx, setOutIdx] = useState<number | null>(null)
+  const [previewOutIdx, setPreviewOutIdx] = useState<number | null>(null)
   const [transitionSeq, setTransitionSeq] = useState(0)
   const prevActiveRef = useRef(activeIdx)
+  const prevPreviewRef = useRef(-1)
   const outTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useLayoutEffect(() => {
-    if (!showNextLine) {
-      prevActiveRef.current = activeIdx
+    if (activeIdx < 0) prevPreviewRef.current = previewIdx
+  }, [activeIdx, previewIdx])
+
+  useLayoutEffect(() => {
+    if (activeIdx === prevActiveRef.current) return
+    const prev = prevActiveRef.current
+    prevActiveRef.current = activeIdx
+    if (outTimerRef.current) {
+      clearTimeout(outTimerRef.current)
+      outTimerRef.current = null
+    }
+    if (activeIdx < 0) {
       setOutIdx(null)
+      setPreviewOutIdx(null)
       return
     }
-    if (activeIdx !== prevActiveRef.current) {
-      const prev = prevActiveRef.current
-      prevActiveRef.current = activeIdx
-      setOutIdx(prev >= 0 ? prev : null)
-      setTransitionSeq((v) => v + 1)
-      if (outTimerRef.current) clearTimeout(outTimerRef.current)
-      outTimerRef.current = setTimeout(() => {
-        outTimerRef.current = null
-        setOutIdx(null)
-      }, 620)
-    }
-  }, [activeIdx, showNextLine])
+    const previewIdxBefore = prev < 0 ? prevPreviewRef.current : -1
+    setPreviewOutIdx(previewIdxBefore >= 0 ? previewIdxBefore : null)
+    setOutIdx(prev >= 0 ? prev : null)
+    setTransitionSeq((v) => v + 1)
+    outTimerRef.current = setTimeout(() => {
+      outTimerRef.current = null
+      setOutIdx(null)
+      setPreviewOutIdx(null)
+    }, 680)
+  }, [activeIdx, lines])
 
   useEffect(() => {
     return () => {
@@ -350,10 +369,10 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     }
   }, [])
 
-  if (!activeLine) return null
   // Explicit caption cue end: hide the line during an instrumental/skit gap instead of
   // leaving a finished line frozen on screen until the next cue starts.
   if (
+    activeLine &&
     activeLine.text &&
     typeof activeLine.endTime === 'number' &&
     smoothTime > activeLine.endTime + 0.12
@@ -361,10 +380,7 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     return null
   }
 
-  const lineEndTime =
-    activeIdx >= 0
-      ? getLineVocalEndTime(lines, activeIdx, duration)
-      : activeLine.time + 4.5
+  const lineEndTime = activeLine ? getLineVocalEndTime(lines, activeIdx, duration) : 0
 
   const litTextColor = '#ffffff'
   const dimTextColor = 'rgba(255, 255, 255, 0.42)'
@@ -376,6 +392,38 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     return null
   }
 
+  const renderPreviewLayer = (
+    line: LyricLine,
+    key: string,
+    outgoing: boolean
+  ): React.ReactNode => {
+    const translation = showTranslation ? getVisibleTranslation(line) : undefined
+    return (
+      <div
+        key={key}
+        className={`stage-lyrics-layer stage-lyrics-preview-layer ${
+          outgoing ? 'is-leaving' : ''
+        }`}
+        aria-hidden={outgoing || undefined}
+      >
+        <div
+          className="stage-lyrics-main apple-lyric-main stage-lyrics-preview"
+          style={previewVisual.style}
+        >
+          {line.text}
+        </div>
+        {translation && (
+          <div
+            className="stage-lyrics-trans stage-lyrics-preview-trans"
+            style={previewVisual.style}
+          >
+            ({translation})
+          </div>
+        )}
+      </div>
+    )
+  }
+
   const renderLayer = (
     line: LyricLine,
     idx: number,
@@ -385,11 +433,13 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     const preview = showNextLine ? getPreviewAfter(idx) : null
     const layerEndTime =
       idx >= 0 ? getLineVocalEndTime(lines, idx, duration) : line.time + 4.5
+    const translation = showTranslation ? getVisibleTranslation(line) : undefined
+    const entering = outIdx !== null || previewOutIdx !== null
     return (
       <div
         key={key}
         className={`stage-lyrics-layer ${
-          outgoing ? 'is-leaving' : outIdx !== null ? 'is-entering' : ''
+          outgoing ? 'is-leaving' : entering ? 'is-entering' : ''
         }`}
         aria-hidden={outgoing || undefined}
       >
@@ -406,8 +456,8 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
               )
             : line.text}
         </div>
-        {showTranslation && line.translation && (
-          <div className="stage-lyrics-trans">({line.translation})</div>
+        {translation && (
+          <div className="stage-lyrics-trans">({translation})</div>
         )}
         {showNextLine && preview && (
           <div
@@ -422,18 +472,37 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
     )
   }
 
-  const activeLayer = renderLayer(activeLine, activeIdx, false, `cur-${transitionSeq}`)
-  const outLine = showNextLine && outIdx !== null && outIdx !== activeIdx ? lines[outIdx] : null
-  const content = showNextLine ? (
-    <div className="stage-lyrics-reel">
-      {outLine && outIdx !== null
-        ? renderLayer(outLine, outIdx, true, `out-${transitionSeq}`)
-        : null}
-      {activeLayer}
-    </div>
-  ) : (
-    activeLayer
-  )
+  let content: React.ReactNode
+  if (!activeLine) {
+    if (!previewLine) return null
+    content = (
+      <div className="stage-lyrics-reel">
+        {renderPreviewLayer(previewLine, `preview-${previewIdx}`, false)}
+      </div>
+    )
+  } else {
+    const previewOutLine = previewOutIdx !== null ? lines[previewOutIdx] : null
+    const activeLayer = renderLayer(activeLine, activeIdx, false, `cur-${transitionSeq}`)
+    const outLine = showNextLine && outIdx !== null && outIdx !== activeIdx ? lines[outIdx] : null
+    content = showNextLine ? (
+      <div className="stage-lyrics-reel">
+        {previewOutLine && previewOutIdx !== null
+          ? renderPreviewLayer(previewOutLine, `preview-out-${transitionSeq}`, true)
+          : null}
+        {outLine && outIdx !== null
+          ? renderLayer(outLine, outIdx, true, `out-${transitionSeq}`)
+          : null}
+        {activeLayer}
+      </div>
+    ) : (
+      <>
+        {previewOutLine && previewOutIdx !== null
+          ? renderPreviewLayer(previewOutLine, `preview-out-${transitionSeq}`, true)
+          : null}
+        {activeLayer}
+      </>
+    )
+  }
 
   if (!onClick) {
     return (
@@ -460,6 +529,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   duration,
   isPlaying,
   isDarkText,
+  palette = null,
   active,
   showTranslation,
   onSeek,
@@ -489,6 +559,11 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   })
 
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
+  const previewIdx = useMemo(
+    () => (activeIdx < 0 ? findPreviewLyricIndex(lines, smoothTime) : -1),
+    [activeIdx, lines, smoothTime]
+  )
+  const previewVisual = useMemo(() => getLyricPreviewVisual(palette), [palette])
   const scrollToLine = useCallback((idx: number, smooth = true) => {
     const container = containerRef.current
     const el = lineRefs.current[idx]
@@ -509,13 +584,17 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
       return
     }
     const targetIdx =
-      activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
+      activeIdx >= 0
+        ? activeIdx
+        : previewIdx >= 0
+          ? previewIdx
+          : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
     if (!isBrowsing && lines.length > 0) {
       const justOpened = !prevActivePanelRef.current
       prevActivePanelRef.current = true
       scrollToLine(targetIdx, !justOpened)
     }
-  }, [activeIdx, active, isBrowsing, lines, smoothTime, scrollToLine])
+  }, [activeIdx, active, isBrowsing, lines, previewIdx, smoothTime, scrollToLine])
 
   // On-demand momentum inertia after pointer drag release (0% idle CPU when not coasting!)
   const momentumRafRef = useRef<number | null>(null)
@@ -744,12 +823,14 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
         >
           {lines.map((line, idx) => {
             const isActive = idx === activeIdx
+            const isPreview = previewIdx >= 0 && idx === previewIdx
             const dist = activeIdx >= 0 ? idx - activeIdx : idx
             const absDist = Math.abs(dist)
 
             // Depth-of-field blur for inactive lines
-            const blurPx =
-              isBrowsing || isActive
+            const blurPx = isPreview
+              ? 0.35
+              : isBrowsing || isActive
                 ? 0
                 : absDist === 1
                   ? 1.35
@@ -759,22 +840,24 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
 
             const lineOpacity = isActive
               ? 1
-              : isBrowsing
-                ? hoveredIdx === idx
-                  ? 0.96
-                  : 0.62
-                : absDist === 1
-                  ? 0.5
-                  : absDist === 2
-                    ? 0.32
-                    : 0.18
+              : isPreview
+                ? 0.82
+                : isBrowsing
+                  ? hoveredIdx === idx
+                    ? 0.96
+                    : 0.62
+                  : absDist === 1
+                    ? 0.5
+                    : absDist === 2
+                      ? 0.32
+                      : 0.18
 
             const lineEndTime = isActive
               ? getLineVocalEndTime(lines, idx, duration)
               : line.time + 4
 
             // Staggered spring wave delay when lines cascade
-            const cascadeDelayMs = isBrowsing ? 0 : Math.min(absDist, 4) * 32
+            const cascadeDelayMs = isBrowsing || isPreview ? 0 : Math.min(absDist, 4) * 32
 
             return (
               <button
@@ -783,8 +866,8 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                   lineRefs.current[idx] = el
                 }}
                 className={`apple-lyric-line ${isActive ? 'active' : ''} ${
-                  isBrowsing && hoveredIdx === idx ? 'browsing-hover' : ''
-                }`}
+                  isPreview ? 'is-preview' : ''
+                } ${isBrowsing && hoveredIdx === idx ? 'browsing-hover' : ''}`}
                 onClick={(e) => handleLineClick(e, line)}
                 onMouseEnter={() => {
                   if (isBrowsing) setHoveredIdx(idx)
@@ -797,17 +880,25 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                   filter: blurPx > 0 ? `blur(${blurPx.toFixed(2)}px)` : 'none',
                   transform: isActive
                     ? 'scale(1.03) translateY(-1px)'
-                    : isBrowsing && hoveredIdx === idx
-                      ? 'scale(1.015) translateX(4px)'
-                      : 'scale(0.975)',
+                    : isPreview
+                      ? 'scale(0.995)'
+                      : isBrowsing && hoveredIdx === idx
+                        ? 'scale(1.015) translateX(4px)'
+                        : 'scale(0.975)',
                   transitionDelay: `${cascadeDelayMs}ms`,
-                  color: primaryColor
+                  color: isPreview ? previewVisual.color : primaryColor
                 }}
               >
                 <div className="apple-lyric-row-head">
                   <div
-                    className={`apple-lyric-main ${isActive ? 'karaoke-lit' : ''}`}
-                    style={{ color: isActive ? litTextColor : primaryColor }}
+                    className={`apple-lyric-main ${isActive ? 'karaoke-lit' : ''} ${
+                      isPreview ? 'is-preview' : ''
+                    }`}
+                    style={
+                      isPreview
+                        ? previewVisual.style
+                        : { color: isActive ? litTextColor : primaryColor }
+                    }
                   >
                     {line.text}
                   </div>
@@ -817,17 +908,20 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
                   )}
                 </div>
 
-                {showTranslation && line.translation && (
-                  <div
-                    className="apple-lyric-trans"
-                    style={{
-                      opacity: isActive ? 0.86 : 0.68,
-                      transform: isActive ? 'translateY(0)' : 'translateY(-2px)'
-                    }}
-                  >
-                    {line.translation}
-                  </div>
-                )}
+                {showTranslation && (() => {
+                  const translation = getVisibleTranslation(line)
+                  return translation ? (
+                    <div
+                      className="apple-lyric-trans"
+                      style={{
+                        opacity: isActive ? 0.86 : 0.68,
+                        transform: isActive ? 'translateY(0)' : 'translateY(-2px)'
+                      }}
+                    >
+                      {translation}
+                    </div>
+                  ) : null
+                })()}
               </button>
             )
           })}

@@ -1,7 +1,14 @@
 import { t as __t } from '../i18n'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Disc3, ListMusic, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { findActiveLyricIndex, findPreviousLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
+import {
+  findActiveLyricIndex,
+  findPreviewLyricIndex,
+  findPreviousLyricIndex,
+  getLineVocalEndTime,
+  getVisibleTranslation
+} from '../../../shared/lrcParser'
+import { getLyricPreviewVisual } from '../utils/lyricPreview'
 import type { LyricLine, PaletteTheme, Track } from '../../../shared/types'
 import { getAudioReactiveLevels } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -471,8 +478,22 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
 }) => {
   const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, lines.length > 0)
   const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
-  const resolvedIdx = activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
-  const activeLine = lines[resolvedIdx] ?? null
+  const previewIdx = useMemo(
+    () => (activeIdx < 0 ? findPreviewLyricIndex(lines, smoothTime) : -1),
+    [activeIdx, lines, smoothTime]
+  )
+  const previewVisual = useMemo(() => getLyricPreviewVisual(palette), [palette])
+  // Keep the reel centered on the upcoming preview (or first line) before a cue,
+  // but never mark that line as active until its own timestamp is reached.
+  const focusIdx =
+    activeIdx >= 0
+      ? activeIdx
+      : previewIdx >= 0
+        ? previewIdx
+        : Math.max(0, findPreviousLyricIndex(lines, smoothTime))
+  const activeLine =
+    activeIdx >= 0 && lines[activeIdx]?.text?.trim() ? lines[activeIdx] : null
+  const hasActiveLine = activeLine !== null
   const [hoverSeek, setHoverSeek] = useState(false)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -511,14 +532,14 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
   )
 
   const lineEndTime = useMemo(() => {
-    if (!activeLine) return 0
-    return activeIdx >= 0 ? getLineVocalEndTime(lines, activeIdx, duration) : activeLine.time + 4.5
+    if (!activeLine || activeIdx < 0) return 0
+    return getLineVocalEndTime(lines, activeIdx, duration)
   }, [activeLine, activeIdx, lines, duration])
 
   // Measure exact active line center so the entire lyric reel physically drags/glides into center focus
   const recalcReelCenter = (animate: boolean) => {
     const vp = viewportRef.current
-    const el = lineRefs.current[resolvedIdx]
+    const el = lineRefs.current[focusIdx]
     if (!vp || !el) return
     const targetY = vp.clientHeight / 2 - (el.offsetTop + el.offsetHeight / 2)
     setReelAnimated(animate)
@@ -537,10 +558,10 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
     }
     const shouldAnimate = !isNewTrack && lastCenteredIdxRef.current >= 0
     lastTrackIdRef.current = trackKey
-    lastCenteredIdxRef.current = resolvedIdx
+    lastCenteredIdxRef.current = focusIdx
     recalcReelCenter(shouldAnimate)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedIdx, lines.length, showLinerNotes, track?.id, track?.source, showTranslation])
+  }, [focusIdx, lines.length, showLinerNotes, track?.id, track?.source, showTranslation])
 
   useEffect(() => {
     const vp = viewportRef.current
@@ -551,7 +572,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
     ro.observe(vp)
     return () => ro.disconnect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedIdx, lines.length, showLinerNotes])
+  }, [focusIdx, lines.length, showLinerNotes])
 
   const handleCinemaWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (showLinerNotes || lines.length <= 1) return
@@ -575,7 +596,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
 
     // Find which lyric line is closest to viewport center for crisp optical focus
     const centerInReel = vpHalf - clampedY
-    let nearest = resolvedIdx
+    let nearest = focusIdx
     let minDist = Number.POSITIVE_INFINITY
     for (let i = 0; i < lines.length; i += 1) {
       const el = lineRefs.current[i]
@@ -615,7 +636,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
 
   const isWheelBrowsing = manualScrollY !== null
   const displayOffsetY = manualScrollY ?? reelOffsetY
-  const focusCenterIdx = isWheelBrowsing && wheelFocusIdx !== null ? wheelFocusIdx : resolvedIdx
+  const focusCenterIdx = isWheelBrowsing && wheelFocusIdx !== null ? wheelFocusIdx : focusIdx
 
   return (
     <div
@@ -666,17 +687,21 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
             {lines.map((line, idx) => {
               const dist = idx - focusCenterIdx
               const absDist = Math.abs(dist)
-              const isActive = idx === resolvedIdx
+              const isActive = hasActiveLine && idx === activeIdx
               const isWheelFocused = isWheelBrowsing && idx === focusCenterIdx
+              const isPreview = !hasActiveLine && previewIdx >= 0 && idx === previewIdx
               const stateClass = isActive
                 ? 'is-active'
                 : isWheelFocused
                   ? 'is-wheel-focus'
-                  : absDist === 1
-                    ? dist < 0
-                      ? 'is-prev'
-                      : 'is-next'
-                    : 'is-far'
+                  : isPreview
+                    ? 'is-preview'
+                    : absDist === 1
+                      ? dist < 0
+                        ? 'is-prev'
+                        : 'is-next'
+                      : 'is-far'
+              const lineTranslation = showTranslation ? getVisibleTranslation(line) : undefined
               // Staggered elastic drag lag: active pulls first, trailing lines follow like a physical silk ribbon
               const dragDelayMs = isWheelBrowsing
                 ? 0
@@ -709,21 +734,26 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
                   {isActive ? (
                     <>
                       <div className="cinema-active-main apple-lyric-main karaoke-lit">
-                        <span style={{ color: activeIdx >= 0 ? '#ffffff' : 'rgba(255, 255, 255, 0.55)' }}>
+                        <span style={{ color: '#ffffff' }}>
                           {line.text}
                         </span>
                       </div>
-                      {showTranslation && line.translation && (
-                        <div className="cinema-active-trans">{line.translation}</div>
+                      {lineTranslation && (
+                        <div className="cinema-active-trans">{lineTranslation}</div>
                       )}
                     </>
                   ) : (
                     <>
-                      <div className="cinema-neighbor-main">{line.text}</div>
-                      {showTranslation &&
-                        line.translation &&
+                      <div
+                        className="cinema-neighbor-main"
+                        style={isPreview ? previewVisual.style : undefined}
+                      >
+                        {line.text}
+                      </div>
+                      {lineTranslation &&
+                        !isPreview &&
                         (absDist <= 1 || (isWheelBrowsing && absDist <= 2)) && (
-                          <div className="cinema-neighbor-trans">{line.translation}</div>
+                          <div className="cinema-neighbor-trans">{lineTranslation}</div>
                         )}
                     </>
                   )}

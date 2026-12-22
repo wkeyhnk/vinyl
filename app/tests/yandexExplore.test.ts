@@ -25,10 +25,13 @@ function jsonResponse(data: unknown) {
 
 describe('Yandex personalized Explore', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
   it('builds taste-based recommendations without falling back to the chart', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-22T12:00:00Z'))
     const fetchMock = vi.fn(async (input: string | URL) => {
       const url = String(input)
       if (url.includes('/account/status')) {
@@ -145,6 +148,7 @@ describe('Yandex personalized Explore', () => {
 
 describe('Yandex stream resolution headers', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 

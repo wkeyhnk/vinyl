@@ -172,8 +172,8 @@ const vinylAPI = {
     hintId?: string
   ): Promise<ArtistDetail | null> =>
     ipcRenderer.invoke('library:getArtistDetailUnified', source, artistName, hintId),
-  search: (source: LibrarySource, keyword: string): Promise<SearchResult> =>
-    ipcRenderer.invoke('library:search', source, keyword),
+  search: (source: LibrarySource, keyword: string, allowedSources?: MusicSource[]): Promise<SearchResult> =>
+    ipcRenderer.invoke('library:search', source, keyword, allowedSources),
   resolveStream: (
     track: Track,
     quality: AudioQuality,
@@ -196,8 +196,9 @@ const vinylAPI = {
   toggleCollectAlbum: (
     album: Album,
     targetCollected: boolean
-  ): Promise<{ ok: boolean; collected: boolean; synced: boolean; message?: string }> =>
+  ): Promise<{ ok: boolean; collected: boolean; synced: boolean; message?: string; album?: Album }> =>
     ipcRenderer.invoke('library:toggleCollectAlbum', album, targetCollected),
+  listSavedAlbums: (): Promise<Album[]> => ipcRenderer.invoke('library:listSavedAlbums'),
   addTrackToPlaylist: (playlist: Playlist, track: Track): Promise<PlaylistMutationResult> =>
     ipcRenderer.invoke('library:addTrackToPlaylist', playlist, track),
   createPlaylist: (source: MusicSource, title: string): Promise<CreatePlaylistResult> =>

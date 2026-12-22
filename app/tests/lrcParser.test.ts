@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   findActiveLyricIndex,
+  findPreviewLyricIndex,
   getLineVocalEndTime,
+  getVisibleTranslation,
   isForeignLyrics,
+  lyricsTextEqual,
+  normalizeLyricText,
   parseLrc,
   parseQrc,
-  parseYrc
+  parseYrc,
+  sanitizeLyricLines
 } from '../src/shared/lrcParser'
 
 describe('lrcParser', () => {
@@ -211,5 +216,70 @@ describe('lrcParser', () => {
     expect(findActiveLyricIndex(lines, 5.1)).toBe(0)
     expect(findActiveLyricIndex(lines, 15)).toBe(1)
     expect(findActiveLyricIndex(lines, 99)).toBe(2)
+  })
+
+  it('finds the upcoming preview line before the first cue and during gaps', () => {
+    const lines = [
+      { time: 30, text: 'First', endTime: 34 },
+      { time: 60, text: 'Second', endTime: 64 },
+      { time: 90, text: 'Third' }
+    ]
+    expect(findPreviewLyricIndex(lines, 5)).toBe(0)
+    expect(findPreviewLyricIndex(lines, 29.8)).toBe(0)
+    expect(findPreviewLyricIndex(lines, 31)).toBe(-1)
+    expect(findPreviewLyricIndex(lines, 45)).toBe(1)
+    expect(findPreviewLyricIndex(lines, 70)).toBe(2)
+    expect(findPreviewLyricIndex(lines, 95)).toBe(-1)
+  })
+
+  it('collapses duplicate lyrics with normalized text including word-timed rows', () => {
+    const raw = `[00:10.00]<00:10.00>I still <00:10.50>get lost
+[00:10.01]I  still get lost!
+[00:14.00]Next line
+[00:14.20]Next line
+[00:25.00]Next line
+`
+    const lines = parseLrc(raw)
+    // Same-timestamp/near-duplicate rows collapse; the later real repeat stays.
+    expect(lines.map((l) => l.text)).toEqual(['I still get lost', 'Next line', 'Next line'])
+    expect(lines[0].words).toHaveLength(2)
+    expect(lines[0].translation).toBeUndefined()
+  })
+
+  it('never duplicates a translation equal to the original after normalization', () => {
+    const raw = `[00:10.00]I still get lost at night
+[00:10.00]I STILL get lost at night!
+[00:15.00]Hello
+`
+    const trans = `[00:10.00]i still get lost at night
+[00:15.00]Hello!
+`
+    const lines = parseLrc(raw, trans)
+    expect(lines).toHaveLength(2)
+    expect(lines[0].translation).toBeUndefined()
+    expect(lines[1].translation).toBeUndefined()
+    expect(getVisibleTranslation({ text: 'Hello', translation: 'hello!' })).toBeUndefined()
+    expect(getVisibleTranslation({ text: 'Hello', translation: 'Привет' })).toBe('Привет')
+  })
+
+  it('drops 00:00 title/artist header rows when track metadata is known and cleans duplicates', () => {
+    const lines = sanitizeLyricLines(
+      [
+        { time: 0, text: 'I Am A God' },
+        { time: 0, text: 'Kanye West' },
+        { time: 0, text: 'I Am A God — Kanye West' },
+        { time: 28.67, text: 'I still get lost at night', translation: 'i still get lost at night!' },
+        { time: 28.75, text: 'I still get lost at night!' },
+        { time: 31.0, text: 'I still get lost at night' }
+      ],
+      { title: 'I Am A God', artist: 'Kanye West' }
+    )
+    expect(lines.map((l) => `${l.time}:${l.text}`)).toEqual([
+      '28.67:I still get lost at night',
+      '31:I still get lost at night'
+    ])
+    expect(lines[0].translation).toBeUndefined()
+    expect(normalizeLyricText('  I still get lost, at night! ')).toBe('i still get lost at night')
+    expect(lyricsTextEqual('I still get lost at night', 'i still get lost at night!')).toBe(true)
   })
 })

@@ -343,4 +343,24 @@ describe('synced lyrics matching quality', () => {
     ])
     expect(cleaned.map((l) => l.text)).toEqual(['Song Title', 'Real line'])
   })
+
+  it('cleans duplicate/near-duplicate rows, equal translations and 00:00 headers', () => {
+    const cleaned = sanitizeSyncedLines(
+      [
+        { time: 0, text: 'Song Title' },
+        { time: 0, text: 'Artist' },
+        { time: 5, text: 'I still get lost at night', translation: 'i still get lost at night!' },
+        { time: 5.2, text: 'I still get lost at night!' },
+        { time: 12, text: 'Real line' },
+        { time: 20, text: 'Real line' }
+      ],
+      { title: 'Song Title', artist: 'Artist' }
+    )
+    expect(cleaned.map((l) => `${l.time}:${l.text}`)).toEqual([
+      '5:I still get lost at night',
+      '12:Real line',
+      '20:Real line'
+    ])
+    expect(cleaned[0].translation).toBeUndefined()
+  })
 })

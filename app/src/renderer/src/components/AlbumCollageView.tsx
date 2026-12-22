@@ -21,8 +21,15 @@ import {
   Sparkles,
   X
 } from 'lucide-react'
-import { findActiveLyricIndex, findPreviousLyricIndex, getLineVocalEndTime } from '../../../shared/lrcParser'
-import type { Album, LyricLine, Track } from '../../../shared/types'
+import {
+  findActiveLyricIndex,
+  findPreviewLyricIndex,
+  findPreviousLyricIndex,
+  getLineVocalEndTime,
+  getVisibleTranslation
+} from '../../../shared/lrcParser'
+import { getLyricPreviewVisual } from '../utils/lyricPreview'
+import type { Album, LyricLine, PaletteTheme, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
@@ -368,10 +375,11 @@ interface CollageLyricsStageProps {
   smoothTime: number
   duration: number
   hasTrack: boolean
+  palette: PaletteTheme
 }
 
 const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
-  ({ trackKey, lyrics, smoothTime, duration, hasTrack }) => {
+  ({ trackKey, lyrics, smoothTime, duration, hasTrack, palette }) => {
     const viewportRef = useRef<HTMLDivElement | null>(null)
     const trackRef = useRef<HTMLDivElement | null>(null)
     const lineRefs = useRef<Array<HTMLDivElement | null>>([])
@@ -379,7 +387,17 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
     const lastFocusIdxRef = useRef(-1)
 
     const activeIdx = useMemo(() => findActiveLyricIndex(lyrics, smoothTime), [lyrics, smoothTime])
-    const focusIdx = activeIdx >= 0 ? activeIdx : Math.max(0, findPreviousLyricIndex(lyrics, smoothTime))
+    const previewIdx = useMemo(
+      () => (activeIdx < 0 ? findPreviewLyricIndex(lyrics, smoothTime) : -1),
+      [activeIdx, lyrics, smoothTime]
+    )
+    const previewVisual = useMemo(() => getLyricPreviewVisual(palette), [palette])
+    const focusIdx =
+      activeIdx >= 0
+        ? activeIdx
+        : previewIdx >= 0
+          ? previewIdx
+          : Math.max(0, findPreviousLyricIndex(lyrics, smoothTime))
 
     const tokenizedLines = useMemo(
       () => lyrics.map((line) => buildKaraokeTokens(line.text)),
@@ -431,10 +449,17 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
           <div ref={trackRef} className="collage-lyrics-track">
             {lyrics.map((line, idx) => {
               const isActive = idx === activeIdx
+              const isPreview = previewIdx >= 0 && idx === previewIdx
               const dist = Math.abs(idx - focusIdx)
-              const blurPx = isActive ? 0 : dist === 1 ? 2.2 : Math.min(4.8, 1.5 + dist * 1.45)
-              const opacity = isActive ? 1 : dist === 1 ? 0.54 : Math.max(0.18, 0.42 - dist * 0.1)
-              const scale = isActive ? 1 : dist === 1 ? 0.9 : 0.85
+              const blurPx = isActive ? 0 : isPreview ? 0.35 : dist === 1 ? 2.2 : Math.min(4.8, 1.5 + dist * 1.45)
+              const opacity = isActive
+                ? 1
+                : isPreview
+                  ? 0.78
+                  : dist === 1
+                    ? 0.54
+                    : Math.max(0.18, 0.42 - dist * 0.1)
+              const scale = isActive ? 1 : isPreview ? 0.96 : dist === 1 ? 0.9 : 0.85
 
               const lineEndTime = isActive ? getLineVocalEndTime(lyrics, idx, duration) : line.time + 4
               const tokens = tokenizedLines[idx] ?? []
@@ -445,7 +470,9 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
                   ref={(el) => {
                     lineRefs.current[idx] = el
                   }}
-                  className={`collage-lyric-row ${isActive ? 'active' : ''}`}
+                  className={`collage-lyric-row ${isActive ? 'active' : ''} ${
+                    isPreview ? 'is-preview' : ''
+                  }`}
                   style={{
                     opacity,
                     filter: blurPx > 0.05 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
@@ -453,14 +480,27 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
                   }}
                 >
                   <div className="collage-lyric-text">
-                    <span style={isActive ? { color: '#ffffff' } : undefined}>{line.text}</span>
+                    <span
+                      style={
+                        isPreview
+                          ? previewVisual.style
+                          : isActive
+                            ? { color: '#ffffff' }
+                            : undefined
+                      }
+                    >
+                      {line.text}
+                    </span>
                   </div>
 
-                  {line.translation && (
-                    <div className={`collage-lyric-trans ${isActive ? 'visible' : ''}`}>
-                      {line.translation}
-                    </div>
-                  )}
+                  {(() => {
+                    const translation = getVisibleTranslation(line)
+                    return translation ? (
+                      <div className={`collage-lyric-trans ${isActive ? 'visible' : ''}`}>
+                        {translation}
+                      </div>
+                    ) : null
+                  })()}
                 </div>
               )
             })}
@@ -503,6 +543,7 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
     const currentTrack = useAppStore((s) => s.currentTrack)
     const currentMotionCoverUrl = useAppStore((s) => s.currentMotionCoverUrl)
     const isPlaying = useAppStore((s) => s.isPlaying)
+    const palette = useAppStore((s) => s.playerPalette)
     const currentTime = useAppStore((s) => s.currentTime)
     const duration = useAppStore((s) => s.duration)
     const lyrics = useAppStore((s) => s.lyrics)
@@ -727,6 +768,7 @@ const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
           smoothTime={smoothTime}
           duration={duration}
           hasTrack={Boolean(currentTrack)}
+          palette={palette}
         />
 
         <div className="collage-spotlight-footer collage-interactive-ctrl">

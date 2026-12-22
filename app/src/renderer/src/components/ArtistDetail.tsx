@@ -2,7 +2,7 @@ import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useMemo, useState } from 'react'
 import { Disc3, Heart, Loader2, Play, RefreshCw, Shuffle, User2 } from 'lucide-react'
 import type { Album, Track } from '../../../shared/types'
-import { useAppStore, favoriteTrackKey } from '../store/useAppStore'
+import { albumRefKey, useAppStore, favoriteTrackKey } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
 
@@ -21,6 +21,8 @@ export const ArtistDetail: React.FC = () => {
   const openAlbum = useAppStore((s) => s.openAlbum)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
+  const savedAlbumKeys = useAppStore((s) => s.savedAlbumKeys)
+  const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
 
   const [bioExpanded, setBioExpanded] = useState(false)
   const [tracksExpanded, setTracksExpanded] = useState(false)
@@ -330,35 +332,71 @@ export const ArtistDetail: React.FC = () => {
                         </div>
 
                         <div className="artist-album-grid">
-                          {groupAlbums.map((alb) => (
-                            <button
-                              key={alb.id}
-                              type="button"
-                              className="artist-album-card"
-                              onClick={(e) =>
-                                handleOpenAlbumCard(
-                                  alb,
-                                  e.currentTarget.querySelector('.artist-album-cover')
-                                )
-                              }
-                            >
-                              <div className="artist-album-cover">
-                                <CoverArt src={alb.coverUrl} alt={alb.title} thumb />
-                                <div className="artist-album-hover-badge" aria-hidden="true">
-                                  <Disc3 size={16} />
+                          {groupAlbums.map((alb) => {
+                            const albumSaved = savedAlbumKeys.has(albumRefKey(alb.source, alb.id))
+                            return (
+                              <div
+                                key={alb.id}
+                                role="button"
+                                tabIndex={0}
+                                className="artist-album-card"
+                                onClick={(e) =>
+                                  handleOpenAlbumCard(
+                                    alb,
+                                    e.currentTarget.querySelector('.artist-album-cover')
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key !== 'Enter' && e.key !== ' ') return
+                                  e.preventDefault()
+                                  handleOpenAlbumCard(
+                                    alb,
+                                    e.currentTarget.querySelector('.artist-album-cover')
+                                  )
+                                }}
+                              >
+                                <div className="artist-album-cover">
+                                  <CoverArt src={alb.coverUrl} alt={alb.title} thumb />
+                                  <div className="artist-album-hover-badge" aria-hidden="true">
+                                    <Disc3 size={16} />
+                                  </div>
+                                  {alb.source !== 'local' && (
+                                    <button
+                                      type="button"
+                                      className={`album-save-heart-btn artist-album-save-btn ${albumSaved ? 'is-saved' : ''}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void toggleCollectAlbum(alb)
+                                      }}
+                                      onKeyDown={(e) => e.stopPropagation()}
+                                      title={
+                                        albumSaved
+                                          ? __t("Remove from library")
+                                          : __t("Add album to library")
+                                      }
+                                      aria-label={
+                                        albumSaved
+                                          ? __t("Remove from library")
+                                          : __t("Add album to library")
+                                      }
+                                      aria-pressed={albumSaved}
+                                    >
+                                      <Heart size={15} fill={albumSaved ? 'currentColor' : 'none'} />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="artist-album-title">{alb.title}</div>
+                                <div className="artist-album-meta">
+                                  {[
+                                    alb.releaseDate || (alb.year ? String(alb.year) : ''),
+                                    alb.genre
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || __tTpl("{0} tracks", [alb.trackCount || ''])}
                                 </div>
                               </div>
-                              <div className="artist-album-title">{alb.title}</div>
-                              <div className="artist-album-meta">
-                                {[
-                                  alb.releaseDate || (alb.year ? String(alb.year) : ''),
-                                  alb.genre
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ') || __tTpl("{0} tracks", [alb.trackCount || ''])}
-                              </div>
-                            </button>
-                          ))}
+                            )
+                          })}
                         </div>
                       </div>
                     ))}

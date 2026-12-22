@@ -60,6 +60,7 @@ import {
 } from '../audio/audioEngine'
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { reorderQueueList } from '../../../shared/queue'
+import { getConnectedSearchSources } from '../../../shared/searchFilter'
 
 export type ActiveView =
   | 'shelf'
@@ -166,6 +167,10 @@ export function favoriteTrackKey(track: Pick<Track, 'source' | 'id'>): string {
   return `${track.source}::${track.id}`
 }
 
+export function albumRefKey(source: MusicSource, albumId: string): string {
+  return `${source}::${albumId}`
+}
+
 export interface AppState {
   // Navigation & Space Isolation
   activeSource: LibrarySource
@@ -200,11 +205,15 @@ export interface AppState {
   shelfReturnFirstNonce: number
   hiddenItems: HiddenLibraryItem[]
   favoriteKeys: Set<string>
+  /** Composite `${source}::${albumId}` keys of user-saved external albums. */
+  savedAlbumKeys: Set<string>
 
   // Search (scoped strictly to activeSource)
   searchKeyword: string
   searchResult: SearchResult | null
   searchLoading: boolean
+  /** In-memory, search-only source filter; resets on app restart. */
+  searchExcludedSources: MusicSource[]
 
   // Playback
   queue: Track[]
@@ -312,6 +321,8 @@ export interface AppState {
 
   // Search
   runSearch: (keyword: string) => Promise<void>
+  setSearchSourceEnabled: (source: MusicSource, enabled: boolean) => void
+  resetSearchSources: () => void
 
   // Playback Controls
   playTrackList: (
@@ -434,6 +445,7 @@ let artistRequestSeq = 0
 let albumRequestSeq = 0
 let playlistRequestSeq = 0
 let volumeUserSet = false
+const albumCollectBusy = new Set<string>()
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
 let pendingResumeSec: number | null = null
@@ -811,10 +823,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   shelfReturnFirstNonce: 0,
   hiddenItems: [],
   favoriteKeys: new Set<string>(),
+  savedAlbumKeys: new Set<string>(),
 
   searchKeyword: '',
   searchResult: null,
   searchLoading: false,
+  searchExcludedSources: [],
 
   queue: [],
   queueIndex: -1,
@@ -1334,13 +1348,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (window.vinylAPI) {
-      const [favTracks, hidden] = await Promise.all([
+      const [favTracks, hidden, savedAlbums] = await Promise.all([
         window.vinylAPI.getVinylPlaylistTracks(FAVORITES_PLAYLIST_ID).catch(() => []),
-        window.vinylAPI.getHiddenItems().catch(() => [])
+        window.vinylAPI.getHiddenItems().catch(() => []),
+        window.vinylAPI.listSavedAlbums().catch(() => [])
       ])
       set({
         favoriteKeys: new Set(favTracks.map((t) => favoriteTrackKey(t))),
-        hiddenItems: hidden
+        hiddenItems: hidden,
+        savedAlbumKeys: new Set(
+          savedAlbums
+            .filter((a) => a && a.source && a.id)
+            .map((a) => albumRefKey(a.source, a.id))
+        )
       })
     }
 
@@ -2375,8 +2395,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ searchLoading: true, searchResult: { source: 'all', keyword: keyword, tracks: [], albums: [], playlists: [], artists: [] } })
     try {
       // Search is always hybrid across every enabled connected source, regardless
-      // of which library tab is currently open.
-      const res = await window.vinylAPI.search('all', q)
+      // of which library tab is currently open. The search-only source filter is
+      // kept in memory and never changes library/account settings.
+      const st = get()
+      const connected = getConnectedSearchSources({
+        authStatuses: st.authStatuses,
+        localFolders: st.localFolders,
+        disabledSources: st.settings.disabledSources
+      })
+      const excluded = new Set(st.searchExcludedSources)
+      const allowed = connected.filter((src) => !excluded.has(src))
+      const res = await window.vinylAPI.search('all', q, allowed)
       if (requestId !== searchRequestSeq) return
       set({ searchResult: res, searchLoading: false })
     } catch {
@@ -2384,6 +2413,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ searchResult: null, searchLoading: false })
       get().showToast(__t("Search failed, please try again later"))
     }
+  },
+
+  setSearchSourceEnabled: (source: MusicSource, enabled: boolean) => {
+    const excluded = new Set(get().searchExcludedSources)
+    if (enabled) excluded.delete(source)
+    else excluded.add(source)
+    set({ searchExcludedSources: Array.from(excluded) })
+    const kw = get().searchKeyword.trim()
+    if (kw) void get().runSearch(get().searchKeyword)
+  },
+
+  resetSearchSources: () => {
+    if (get().searchExcludedSources.length === 0) return
+    set({ searchExcludedSources: [] })
+    const kw = get().searchKeyword.trim()
+    if (kw) void get().runSearch(get().searchKeyword)
   },
 
   playInsertedTrack: async (track: Track) => {
@@ -2815,8 +2860,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       pendingResumeSec = null
       const rawMsg = attemptErrors[attemptErrors.length - 1] ?? ''
       const lower = rawMsg.toLowerCase()
-      const friendly =
-        lower.includes('no supported source') || lower.includes('not found') || lower.includes('unavailable')
+      const friendly = lower.includes('ffmpeg')
+        ? __t("FFmpeg was not found on this computer. Reinstall Vinyl or install FFmpeg to play this track.")
+        : lower.includes('no supported source') || lower.includes('not found') || lower.includes('unavailable')
           ? __t("The audio stream of this track is temporarily unavailable or restricted by platform permissions")
           : __t("Could not load the audio stream. Check your connection and try again.")
       audioEngine?.stopForTrackSwitch(false)
@@ -3526,31 +3572,78 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleCollectAlbum: async (album: Album) => {
     if (!window.vinylAPI) return
-    const prevCollected = Boolean(album.isExplicitlyCollected)
-    const targetCollected = !prevCollected
+    const key = albumRefKey(album.source, album.id)
+    if (albumCollectBusy.has(key)) return
+    const prevSaved = get().savedAlbumKeys.has(key)
+    const targetSaved = !prevSaved
+    albumCollectBusy.add(key)
 
-    const applyCollected = (val: boolean) => {
-      set((s) => ({
-        selectedAlbum:
-          s.selectedAlbum && s.selectedAlbum.id === album.id && s.selectedAlbum.source === album.source
-            ? { ...s.selectedAlbum, isExplicitlyCollected: val }
+    const applySaved = (saved: boolean, hydrated?: Album | null) => {
+      set((s) => {
+        const savedAlbumKeys = new Set(s.savedAlbumKeys)
+        if (saved) savedAlbumKeys.add(key)
+        else savedAlbumKeys.delete(key)
+
+        const selectedAlbum =
+          s.selectedAlbum && albumRefKey(s.selectedAlbum.source, s.selectedAlbum.id) === key
+            ? {
+                ...s.selectedAlbum,
+                isExplicitlyCollected: saved,
+                ...(saved && hydrated?.tracks?.length
+                  ? {
+                      tracks: hydrated.tracks,
+                      tracklistComplete: hydrated.tracklistComplete,
+                      trackCount: hydrated.trackCount,
+                      isSingle: hydrated.isSingle ?? s.selectedAlbum.isSingle,
+                      coverUrl: hydrated.coverUrl ?? s.selectedAlbum.coverUrl,
+                      year: hydrated.year ?? s.selectedAlbum.year
+                    }
+                  : {})
+              }
             : s.selectedAlbum
-      }))
+
+        const searchResult = s.searchResult
+          ? {
+              ...s.searchResult,
+              albums: s.searchResult.albums.map((a) =>
+                albumRefKey(a.source, a.id) === key
+                  ? { ...a, isExplicitlyCollected: saved }
+                  : a
+              )
+            }
+          : null
+
+        return { savedAlbumKeys, selectedAlbum, searchResult }
+      })
     }
 
-    applyCollected(targetCollected)
+    applySaved(targetSaved)
     try {
-      const res = await window.vinylAPI.toggleCollectAlbum(album, targetCollected)
+      const res = await window.vinylAPI.toggleCollectAlbum(album, targetSaved)
       if (!res.ok) {
-        applyCollected(prevCollected)
-        get().showToast(res.message || __t("Collection album synchronization failed"))
+        applySaved(prevSaved)
+        get().showToast(
+          res.message ||
+            __t(targetSaved ? "Failed to add album to library" : "Failed to update library")
+        )
         return
       }
-      applyCollected(res.collected)
-      if (res.message) get().showToast(res.message)
+      applySaved(res.collected, res.album ?? null)
+      get().showToast(res.message || __t(res.collected ? "Added to library" : "Removed from library"))
+      // Refresh loaded album shelves so Albums/Singles counts and order update.
+      const st = get()
+      const targets = new Set<LibrarySource>()
+      if (st.spaces[album.source]?.loaded) targets.add(album.source)
+      if (st.spaces.all?.loaded) targets.add('all')
+      if (targets.size === 0 && st.spaces[st.activeSource]?.loaded) targets.add(st.activeSource)
+      if (targets.size > 0) {
+        void Promise.all(Array.from(targets).map((src) => get().refreshSource(src)))
+      }
     } catch {
-      applyCollected(prevCollected)
-      get().showToast(__t("Collection album synchronization failed, please try again later."))
+      applySaved(prevSaved)
+      get().showToast(__t("Failed to update library"))
+    } finally {
+      albumCollectBusy.delete(key)
     }
   },
 
@@ -3880,6 +3973,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   hideAlbumFromLibrary: async (album: Album) => {
     if (!window.vinylAPI) return
     try {
+      const savedKey = albumRefKey(album.source, album.id)
+      if (get().savedAlbumKeys.has(savedKey)) {
+        await window.vinylAPI.toggleCollectAlbum(album, false).catch(() => null)
+        set((s) => {
+          if (!s.savedAlbumKeys.has(savedKey)) return {}
+          const savedAlbumKeys = new Set(s.savedAlbumKeys)
+          savedAlbumKeys.delete(savedKey)
+          return { savedAlbumKeys }
+        })
+      }
       const res = await window.vinylAPI.hideAlbum(album)
       const norm = (v: string) => v.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
       const key = `${norm(album.artist)}::${norm(album.title)}`

@@ -185,10 +185,13 @@ export function mergeAlbums(sourceAlbums: Array<{ source: MusicSource; albums: A
     const uniqueCount = tracks.length
     const metaTrackCount = Math.max(0, ...contributors.map((a) => (a.tracklistComplete === false ? 0 : a.trackCount || 0)))
     const trackCount = complete ? Math.max(uniqueCount, metaTrackCount) : 0
-    const isSingle =
-      complete && uniqueCount > 0
-        ? uniqueCount === 1 && !explicitAlbum
-        : explicitSingle && !explicitAlbum
+    // A platform-marked single stays a single even with multiple tracks unless
+    // another contributor explicitly describes the same release as a full album.
+    const isSingle = explicitAlbum
+      ? false
+      : explicitSingle
+        ? true
+        : complete && uniqueCount === 1
     const coverUrl = contributors.find((a) => a.coverUrl)?.coverUrl
     const year = contributors.find((a) => a.year)?.year
     const merged: Album = {
@@ -200,10 +203,97 @@ export function mergeAlbums(sourceAlbums: Array<{ source: MusicSource; albums: A
       tracklistComplete: complete,
       trackCount,
       isSingle,
+      isExplicitlyCollected: contributors.some((a) => a.isExplicitlyCollected === true),
       isMerged: true
     }
     return merged
   })
+}
+
+function albumsSameRelease(a: Album, b: Album): boolean {
+  if (a.source === b.source && a.id === b.id) return true
+  if (a.source !== b.source) return false
+  return albumKey(a) === albumKey(b)
+}
+
+/**
+ * Layer user-saved (collected) albums onto a provider shelf. Saved rows keep
+ * their hydrated track list and classification, and are matched with existing
+ * provider rows by source + id or normalized artist/title.
+ */
+export function mergeSavedAlbumsIntoShelf(
+  shelf: AlbumShelfResult,
+  savedAlbums: Album[]
+): AlbumShelfResult {
+  if (!savedAlbums || savedAlbums.length === 0) return shelf
+  const visible = [...shelf.visibleAlbums]
+  const hidden = [...shelf.hiddenAlbums]
+  const singles = [...(shelf.singles ?? [])]
+
+  for (const rawSaved of savedAlbums) {
+    const saved: Album = {
+      ...rawSaved,
+      isExplicitlyCollected: true,
+      tracks: rawSaved.tracks ?? [],
+      tracklistComplete: rawSaved.tracklistComplete !== false && (rawSaved.tracks?.length ?? 0) > 0,
+      isSingle:
+        typeof rawSaved.isSingle === 'boolean'
+          ? rawSaved.isSingle
+          : rawSaved.tracklistComplete !== false && (rawSaved.tracks?.length ?? 0) === 1,
+      trackCount:
+        rawSaved.tracklistComplete !== false
+          ? Math.max(rawSaved.trackCount || 0, rawSaved.tracks?.length ?? 0)
+          : 0
+    }
+
+    let target: Album[] | null = null
+    let idx = visible.findIndex((a) => albumsSameRelease(a, saved))
+    if (idx >= 0) target = visible
+    if (!target) {
+      idx = hidden.findIndex((a) => albumsSameRelease(a, saved))
+      if (idx >= 0) target = hidden
+    }
+    if (!target) {
+      idx = singles.findIndex((a) => albumsSameRelease(a, saved))
+      if (idx >= 0) target = singles
+    }
+
+    if (target) {
+      const existing = target[idx]
+      target.splice(idx, 1)
+      const merged: Album = {
+        ...existing,
+        ...saved,
+        id: existing.id,
+        source: existing.source,
+        title: saved.title || existing.title,
+        artist: saved.artist || existing.artist,
+        coverUrl: saved.coverUrl ?? existing.coverUrl,
+        year: saved.year ?? existing.year,
+        genre: saved.genre ?? existing.genre,
+        tracks: saved.tracks?.length ? saved.tracks : existing.tracks,
+        trackCount: saved.tracks?.length
+          ? Math.max(existing.trackCount || 0, saved.trackCount || 0, saved.tracks.length)
+          : existing.trackCount,
+        isExplicitlyCollected: true
+      }
+      const destination = merged.isSingle ? singles : target === hidden ? hidden : visible
+      destination.unshift(merged)
+    } else {
+      const destination = saved.isSingle ? singles : visible
+      destination.unshift(saved)
+    }
+  }
+
+  const total = visible.length + hidden.length + singles.length
+  return {
+    ...shelf,
+    visibleAlbums: visible,
+    hiddenAlbums: hidden,
+    singles,
+    totalCount: total,
+    maxDefaultCount: total
+  }
 }
 
 export function buildUnifiedShelf(albums: Album[], source: LibrarySource = 'all'): AlbumShelfResult {

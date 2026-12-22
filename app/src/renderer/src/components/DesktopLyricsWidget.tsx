@@ -12,7 +12,12 @@ import {
   Type,
   X
 } from 'lucide-react'
-import { findActiveLyricIndex } from '../../../shared/lrcParser'
+import {
+  findActiveLyricIndex,
+  findPreviewLyricIndex,
+  getVisibleTranslation
+} from '../../../shared/lrcParser'
+import { getLyricPreviewVisual } from '../utils/lyricPreview'
 import {
   DEFAULT_DESKTOP_LYRICS,
   DEFAULT_PALETTE,
@@ -107,7 +112,20 @@ export const DesktopLyricsWidget: React.FC = () => {
     () => findActiveLyricIndex(snapshot.lines, clockSec),
     [snapshot.lines, clockSec]
   )
-  const activeLine = activeIdx >= 0 ? snapshot.lines[activeIdx] : null
+  const activeLine =
+    activeIdx >= 0 && snapshot.lines[activeIdx]?.text?.trim()
+      ? snapshot.lines[activeIdx]
+      : null
+  const previewIdx =
+    activeIdx < 0 ? findPreviewLyricIndex(snapshot.lines, clockSec) : -1
+  const previewLine =
+    !activeLine && previewIdx >= 0 && snapshot.lines[previewIdx]?.text?.trim()
+      ? snapshot.lines[previewIdx]
+      : null
+  const previewVisual = useMemo(
+    () => getLyricPreviewVisual(snapshot.palette),
+    [snapshot.palette]
+  )
   const nextLine =
     activeIdx >= 0 && activeIdx + 1 < snapshot.lines.length ? snapshot.lines[activeIdx + 1] : null
 
@@ -144,16 +162,21 @@ export const DesktopLyricsWidget: React.FC = () => {
   }
 
   const showControls = !locked && hovering
+  const activeTranslation =
+    activeLine && settings.showTranslation ? getVisibleTranslation(activeLine) : undefined
+  const previewTranslation =
+    previewLine && settings.showTranslation ? getVisibleTranslation(previewLine) : undefined
+  const nextLinePreview = activeLine && nextLine ? nextLine : null
+  const isPreviewing = !activeLine && Boolean(previewLine?.text?.trim())
   const displayPrimaryText =
-    activeLine?.text ||
+    activeLine?.text?.trim() ||
+    previewLine?.text?.trim() ||
     (snapshot.track
       ? `${snapshot.track.title} — ${snapshot.track.artist}`
       : __t("Vinyl · Desktop Sticky Lyrics"))
   const displaySubText = activeLine
-    ? settings.showTranslation && activeLine.translation
-      ? activeLine.translation
-      : nextLine?.text || ''
-    : ''
+    ? activeTranslation || nextLinePreview?.text || ''
+    : previewTranslation || ''
 
   return (
     <div
@@ -274,13 +297,16 @@ export const DesktopLyricsWidget: React.FC = () => {
           </div>
         ) : (
           <div
-            className="desktop-lyrics-primary"
+            className={`desktop-lyrics-primary ${isPreviewing ? 'is-preview' : ''}`}
             style={{
               fontSize: `${settings.fontSize || 28}px`,
-              color: primaryFillColor,
-              opacity: activeLine
-                ? 0.85 + 0.15 * (resolveWordHighlightPercent(activeLine, clockSec) / 100)
-                : 0.9
+              color: isPreviewing ? previewVisual.color : primaryFillColor,
+              opacity: isPreviewing
+                ? 0.82
+                : activeLine
+                  ? 0.85 + 0.15 * (resolveWordHighlightPercent(activeLine, clockSec) / 100)
+                  : 0.9,
+              ...(isPreviewing ? { textShadow: previewVisual.textShadow } : {})
             }}
           >
             {displayPrimaryText}
@@ -289,10 +315,10 @@ export const DesktopLyricsWidget: React.FC = () => {
 
         {displaySubText && (
           <div
-            className="desktop-lyrics-sub"
+            className={`desktop-lyrics-sub ${isPreviewing ? 'is-preview' : ''}`}
             style={{
               fontSize: `${Math.max(13, Math.round((settings.fontSize || 28) * 0.54))}px`,
-              color: secondaryColor
+              color: isPreviewing ? previewVisual.color : secondaryColor
             }}
           >
             {displaySubText}

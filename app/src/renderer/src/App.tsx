@@ -689,6 +689,7 @@ export const App: React.FC = () => {
               duration={duration}
               isPlaying={isPlaying}
               isDarkText={Boolean(playerPalette?.isDarkText)}
+              palette={playerPalette}
               active={lyricsPanelOpen}
               showTranslation={showLyricTranslation}
               onSeek={seekTo}

@@ -879,6 +879,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             duration={duration}
             isPlaying={isPlaying}
             showTranslation={settings.showLyricTranslation}
+            palette={palette}
             dockExpanded={false}
             plainLine
             showNextLine
@@ -898,6 +899,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             duration={duration}
             isPlaying={isPlaying}
             showTranslation={false}
+            palette={palette}
             dockExpanded={false}
             solidHighlight
           />

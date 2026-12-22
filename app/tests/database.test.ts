@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { VinylDatabase } from '../src/main/storage/database'
+import type { Album } from '../src/shared/types'
 
 const tempDirs: string[] = []
 
@@ -165,5 +166,80 @@ describe('VinylDatabase (sql.js)', () => {
     expect(db.getLocalPlaylists()[0].trackIds).toEqual(['t2'])
     expect(db.moveTrackInLocalPlaylist('local-pl-1', 0, 0)).toBe(true)
     db.close()
+  })
+
+  it('persists saved external albums with composite source keys and classifies singles', async () => {
+    const dbPath = makeTempDbPath()
+    const db = new VinylDatabase(dbPath)
+    await db.init()
+
+    const yandexTrack = {
+      id: 'y-track-1',
+      source: 'yandex' as const,
+      title: 'One',
+      artist: 'Artist',
+      albumId: '123',
+      albumTitle: 'Full Record',
+      duration: 200
+    }
+    const scTrack = {
+      id: 'sc-track-1',
+      source: 'soundcloud' as const,
+      title: 'Single Cut',
+      artist: 'Other',
+      albumId: '123',
+      albumTitle: 'Single Cut',
+      duration: 180
+    }
+    const yandexAlbum: Album = {
+      id: '123',
+      source: 'yandex',
+      title: 'Full Record',
+      artist: 'Artist',
+      trackCount: 2,
+      totalPlayCount: 0,
+      collectedTrackCount: 0,
+      tracklistComplete: true,
+      isSingle: false,
+      tracks: [
+        yandexTrack,
+        { ...yandexTrack, id: 'y-track-2', title: 'Two' }
+      ]
+    }
+    const scAlbum: Album = {
+      id: '123',
+      source: 'soundcloud',
+      title: 'Single Cut',
+      artist: 'Other',
+      trackCount: 1,
+      totalPlayCount: 0,
+      collectedTrackCount: 0,
+      tracklistComplete: true,
+      tracks: [scTrack]
+    }
+
+    db.saveAlbum(yandexAlbum)
+    db.saveAlbum(scAlbum)
+    expect(db.listSavedAlbums()).toHaveLength(2)
+    expect(db.getSavedAlbum('soundcloud', '123')?.isSingle).toBe(true)
+    expect(db.getSavedAlbum('yandex', '123')?.isExplicitlyCollected).toBe(true)
+
+    db.flushSync()
+    db.close()
+
+    const reopened = new VinylDatabase(dbPath)
+    await reopened.init()
+    expect(reopened.listSavedAlbums().map((a) => `${a.source}:${a.id}`).sort()).toEqual([
+      'soundcloud:123',
+      'yandex:123'
+    ])
+    expect(reopened.getSavedAlbum('yandex', '123')?.tracks?.map((t) => t.title)).toEqual([
+      'One',
+      'Two'
+    ])
+    reopened.removeSavedAlbum('yandex', '123')
+    expect(reopened.getSavedAlbum('yandex', '123')).toBeNull()
+    expect(reopened.getSavedAlbum('soundcloud', '123')?.isSingle).toBe(true)
+    reopened.close()
   })
 })

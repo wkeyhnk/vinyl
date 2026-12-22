@@ -1,8 +1,13 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
-import React, { useEffect, useRef, useState } from 'react'
-import { Disc3, ListMusic, Music2, Play, Search, User2, X } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronDown, Disc3, Heart, ListMusic, Music2, Play, Search, User2, X } from 'lucide-react'
 import type { MusicSource, Playlist, ArtistSummary, Track } from '../../../shared/types'
-import { useAppStore } from '../store/useAppStore'
+import {
+  filterSearchResultBySources,
+  getConnectedSearchSources
+} from '../../../shared/searchFilter'
+import { albumRefKey, useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
 import { SourceLogo } from './SourceLogo'
@@ -74,9 +79,24 @@ export const SearchOverlay: React.FC = () => {
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
   const goBack = useAppStore((s) => s.goBack)
   const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
+  const authStatuses = useAppStore((s) => s.authStatuses)
+  const localFolders = useAppStore((s) => s.localFolders)
+  const disabledSources = useAppStore((s) => s.settings.disabledSources)
+  const searchExcludedSources = useAppStore((s) => s.searchExcludedSources)
+  const setSearchSourceEnabled = useAppStore((s) => s.setSearchSourceEnabled)
+  const resetSearchSources = useAppStore((s) => s.resetSearchSources)
+  const savedAlbumKeys = useAppStore((s) => s.savedAlbumKeys)
+  const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
 
   const [input, setInput] = useState(searchKeyword)
   const [tab, setTab] = useState<SearchTab>('tracks')
+  const [sourcePopoverOpen, setSourcePopoverOpen] = useState(false)
+  const [sourcePopoverPos, setSourcePopoverPos] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0
+  })
+  const sourcePopoverRef = useRef<HTMLDivElement | null>(null)
+  const sourceTriggerRef = useRef<HTMLButtonElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -87,19 +107,72 @@ export const SearchOverlay: React.FC = () => {
     inputRef.current?.focus({ preventScroll: true })
   }, [activeSource])
 
+  useEffect(() => {
+    if (!sourcePopoverOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (target && sourcePopoverRef.current?.contains(target)) return
+      if (target && sourceTriggerRef.current?.contains(target)) return
+      setSourcePopoverOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setSourcePopoverOpen(false)
+    }
+    const onDismiss = () => setSourcePopoverOpen(false)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', onDismiss)
+    window.addEventListener('blur', onDismiss)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', onDismiss)
+      window.removeEventListener('blur', onDismiss)
+    }
+  }, [sourcePopoverOpen])
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!input.trim()) return
     void runSearch(input.trim())
   }
 
-  const tracks = searchResult?.tracks ?? []
-  const albums = searchResult?.albums ?? []
-  const playlists: Playlist[] = searchResult?.playlists ?? []
-  const artists: ArtistSummary[] = searchResult?.artists ?? []
+  const connectedSources = useMemo(
+    () =>
+      getConnectedSearchSources({
+        authStatuses,
+        localFolders,
+        disabledSources
+      }),
+    [authStatuses, localFolders, disabledSources]
+  )
+  const activeSearchSources = useMemo(() => {
+    const excluded = new Set(searchExcludedSources)
+    return connectedSources.filter((src) => !excluded.has(src))
+  }, [connectedSources, searchExcludedSources])
+  const activeSearchCount = activeSearchSources.length
+  const filterActive = activeSearchCount < connectedSources.length && connectedSources.length > 0
+
+  const filteredResult = useMemo(
+    () => (searchResult ? filterSearchResultBySources(searchResult, activeSearchSources) : null),
+    [searchResult, activeSearchSources]
+  )
+
+  const tracks = filteredResult?.tracks ?? []
+  const albums = filteredResult?.albums ?? []
+  const playlists: Playlist[] = filteredResult?.playlists ?? []
+  const artists: ArtistSummary[] = filteredResult?.artists ?? []
   const tabIndex = Math.max(0, SEARCH_TABS.findIndex((t) => t.id === tab))
-  const spaceLabel = __t("All connected sources")
-  const failedLabels = (searchResult?.failedSources ?? [])
+  const spaceLabel =
+    connectedSources.length === 0
+      ? __t("No sources connected")
+      : filterActive
+        ? __tTpl("{0} of {1} sources", [activeSearchCount, connectedSources.length])
+        : __t("All connected sources")
+  const failedLabels = (filteredResult?.failedSources ?? [])
     .map((src) => SOURCE_LABELS[src])
     .filter(Boolean)
 
@@ -108,6 +181,25 @@ export const SearchOverlay: React.FC = () => {
     albums: albums.length,
     playlists: playlists.length,
     artists: artists.length
+  }
+
+  const toggleSearchSource = (src: MusicSource) => {
+    const isEnabled = activeSearchSources.includes(src)
+    if (isEnabled && activeSearchCount <= 1) return
+    setSearchSourceEnabled(src, !isEnabled)
+  }
+
+  const openSourcePopover = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (sourcePopoverOpen) {
+      setSourcePopoverOpen(false)
+      return
+    }
+    const rect = e.currentTarget.getBoundingClientRect()
+    const width = 264
+    const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.right - width))
+    const top = Math.min(window.innerHeight - 280, rect.bottom + 10)
+    setSourcePopoverPos({ top: Math.max(12, top), left })
+    setSourcePopoverOpen(true)
   }
 
   return (
@@ -151,10 +243,23 @@ export const SearchOverlay: React.FC = () => {
               <X size={14} />
             </button>
           )}
-          <span className="vsearch-source-chip">
-            {activeSource === 'all' && <Disc3 size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />}
-            {spaceLabel}
-          </span>
+          <div className="vsearch-source-filter-wrap">
+            <button
+              ref={sourceTriggerRef}
+              type="button"
+              className={`vsearch-source-chip ${filterActive ? 'is-filtered' : ''}`}
+              onClick={openSourcePopover}
+              aria-haspopup="dialog"
+              aria-expanded={sourcePopoverOpen}
+              title={__t("Filter search sources")}
+            >
+              {activeSource === 'all' && (
+                <Disc3 size={12} style={{ flexShrink: 0 }} />
+              )}
+              <span>{spaceLabel}</span>
+              <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.72 }} />
+            </button>
+          </div>
           <button
             type="button"
             className="vsearch-esc-chip"
@@ -164,6 +269,57 @@ export const SearchOverlay: React.FC = () => {
             ESC
           </button>
         </form>
+
+        {sourcePopoverOpen &&
+          createPortal(
+            <div
+              ref={sourcePopoverRef}
+              className="vsearch-source-popover"
+              role="dialog"
+              aria-label={__t("Search sources")}
+              style={{ top: sourcePopoverPos.top, left: sourcePopoverPos.left }}
+            >
+              <div className="vsearch-source-popover-head">
+                <span>{__t("Search sources")}</span>
+                <button
+                  type="button"
+                  className="vsearch-source-reset-btn"
+                  onClick={() => resetSearchSources()}
+                  disabled={!filterActive}
+                >
+                  {__t("Reset")}
+                </button>
+              </div>
+              {connectedSources.length === 0 ? (
+                <div className="vsearch-source-empty">{__t("No sources connected")}</div>
+              ) : (
+                <div className="vsearch-source-list">
+                  {connectedSources.map((src) => {
+                    const enabled = activeSearchSources.includes(src)
+                    const lastEnabled = enabled && activeSearchCount <= 1
+                    return (
+                      <label
+                        key={src}
+                        className={`vsearch-source-option ${enabled ? '' : 'is-off'}`}
+                        title={lastEnabled ? __t("At least one search source must stay enabled") : undefined}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          disabled={lastEnabled}
+                          onChange={() => toggleSearchSource(src)}
+                          aria-label={SOURCE_LABELS[src]}
+                        />
+                        <SourceLogo source={src} className="vsearch-source-option-logo" />
+                        <span className="vsearch-source-option-label">{SOURCE_LABELS[src]}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </div>,
+            document.body
+          )}
 
         {/* Elastic Liquid-Glass 3-Category Segmented Switcher */}
         <div className="vsearch-tabs-bar">
@@ -192,7 +348,11 @@ export const SearchOverlay: React.FC = () => {
               )
             })}
           </div>
-          <span className="vsearch-tab-hint">{__t("Search runs across all connected sources")}</span>
+          <span className="vsearch-tab-hint">
+            {filterActive
+              ? __t("Search runs across the selected sources")
+              : __t("Search runs across all connected sources")}
+          </span>
         </div>
 
         {/* 3-Pane Smooth Sliding Results Stage */}
@@ -375,6 +535,25 @@ export const SearchOverlay: React.FC = () => {
                               <div className="vsearch-album-cover">
                                 <CoverArt src={album.coverUrl} alt={album.title} thumb />
                               </div>
+                              {album.source !== 'local' && (() => {
+                                const saved = savedAlbumKeys.has(albumRefKey(album.source, album.id))
+                                return (
+                                  <button
+                                    type="button"
+                                    className={`album-save-heart-btn vsearch-album-save-btn ${saved ? 'is-saved' : ''}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void toggleCollectAlbum(album)
+                                    }}
+                                    onKeyDown={(e) => e.stopPropagation()}
+                                    title={saved ? __t("Remove from library") : __t("Add album to library")}
+                                    aria-label={saved ? __t("Remove from library") : __t("Add album to library")}
+                                    aria-pressed={saved}
+                                  >
+                                    <Heart size={15} fill={saved ? 'currentColor' : 'none'} />
+                                  </button>
+                                )
+                              })()}
                             </div>
                             <div className="vsearch-album-title">{album.title}</div>
                             <div className="vsearch-album-sub">

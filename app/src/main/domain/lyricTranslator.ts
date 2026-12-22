@@ -1,4 +1,5 @@
 import type { LyricLine, LyricResult, Track } from '../../shared/types'
+import { lyricsTextEqual } from '../../shared/lrcParser'
 import type { DiskCache } from '../storage/diskCache'
 
 const CREDIT_LINE_RE =
@@ -67,7 +68,10 @@ export async function ensureBilingualLyrics(
   // from the platform are dropped and regenerated from the original line.
   const normalizedLines: LyricLine[] = lines.map((line) => ({
     ...line,
-    translation: hasRussianTranslation(line.translation) ? line.translation : undefined
+    translation:
+      hasRussianTranslation(line.translation) && !lyricsTextEqual(line.text, line.translation)
+        ? line.translation
+        : undefined
   }))
   const baseResult: LyricResult = { ...result, lines: normalizedLines }
 
@@ -81,11 +85,25 @@ export async function ensureBilingualLyrics(
   if (cachedJson) {
     try {
       const cachedMap = JSON.parse(cachedJson) as Record<string, string>
-      const enriched: LyricLine[] = normalizedLines.map((line) => ({
-        ...line,
-        translation:
-          line.translation || cachedMap[line.text.trim()] || (isMostlyRussian(line.text) ? undefined : line.translation)
-      }))
+      const validCachedMap: Record<string, string> = {}
+      for (const [orig, ru] of Object.entries(cachedMap ?? {})) {
+        const cleanOrig = String(orig ?? '').trim()
+        const cleanRu = typeof ru === 'string' ? ru.trim() : ''
+        if (!cleanOrig || !cleanRu) continue
+        if (!hasRussianTranslation(cleanRu) || lyricsTextEqual(cleanOrig, cleanRu)) continue
+        validCachedMap[cleanOrig] = cleanRu
+      }
+      if (JSON.stringify(validCachedMap) !== JSON.stringify(cachedMap)) {
+        cache.putLyric(transCacheKey, JSON.stringify(validCachedMap))
+      }
+      const enriched: LyricLine[] = normalizedLines.map((line) => {
+        const candidate = line.translation || validCachedMap[line.text.trim()]
+        const translation =
+          candidate && hasRussianTranslation(candidate) && !lyricsTextEqual(line.text, candidate)
+            ? candidate
+            : undefined
+        return { ...line, translation }
+      })
       return { ...baseResult, lines: enriched }
     } catch {
       // regenerate below
@@ -121,7 +139,12 @@ export async function ensureBilingualLyrics(
     for (let j = 0; j < chunk.length; j++) {
       const orig = chunk[j]
       const ru = translated[j]
-      if (ru && ru !== orig) {
+      if (
+        ru &&
+        hasRussianTranslation(ru) &&
+        ru !== orig &&
+        !lyricsTextEqual(orig, ru)
+      ) {
         translatedMap[orig] = ru
       }
     }
@@ -132,9 +155,17 @@ export async function ensureBilingualLyrics(
   }
 
   cache.putLyric(transCacheKey, JSON.stringify(translatedMap))
-  const enriched: LyricLine[] = normalizedLines.map((line) => ({
-    ...line,
-    translation: line.translation || translatedMap[line.text.trim()] || undefined
-  }))
+  const enriched: LyricLine[] = normalizedLines.map((line) => {
+    const candidate = line.translation || translatedMap[line.text.trim()]
+    return {
+      ...line,
+      translation:
+        candidate &&
+        hasRussianTranslation(candidate) &&
+        !lyricsTextEqual(line.text, candidate)
+          ? candidate
+          : undefined
+    }
+  })
   return { ...baseResult, lines: enriched }
 }

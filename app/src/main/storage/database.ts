@@ -5,6 +5,7 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_AUDIO_DSP,
   DEFAULT_DESKTOP_LYRICS,
+  type Album,
   type AppSettings,
   type HiddenLibraryItem,
   type LocalFolderInfo,
@@ -221,6 +222,14 @@ export class VinylDatabase {
         source TEXT,
         item_id TEXT,
         created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS saved_albums (
+        source TEXT NOT NULL,
+        album_id TEXT NOT NULL,
+        album_json TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (source, album_id)
       );
     `)
     // Lightweight forward-only column migrations for existing profiles.
@@ -1039,6 +1048,86 @@ export class VinylDatabase {
 
   unhideLibraryItem(key: string): void {
     this.db.run('DELETE FROM hidden_library_items WHERE key = ?', [key])
+    this.persistNow()
+  }
+
+  // ---- Saved (collected) external albums & singles ----
+
+  private normalizeSavedAlbum(album: Album): Album {
+    const tracks = Array.isArray(album.tracks) ? album.tracks : []
+    const complete = album.tracklistComplete !== false && tracks.length > 0
+    const isSingle =
+      typeof album.isSingle === 'boolean' ? album.isSingle : complete && tracks.length === 1
+    return {
+      ...album,
+      tracks,
+      tracklistComplete: complete,
+      isSingle,
+      trackCount: complete ? Math.max(album.trackCount || 0, tracks.length) : 0,
+      isExplicitlyCollected: true
+    }
+  }
+
+  private parseSavedAlbumRow(row: Record<string, unknown>): Album | null {
+    try {
+      const parsed = JSON.parse(String(row.album_json)) as Album
+      if (!parsed || !parsed.id) return null
+      const fallbackSource = row.source != null ? (String(row.source) as MusicSource) : parsed.source
+      const fallbackId = row.album_id != null ? String(row.album_id) : parsed.id
+      return this.normalizeSavedAlbum({
+        ...parsed,
+        id: fallbackId,
+        source: parsed.source ?? fallbackSource
+      })
+    } catch {
+      return null
+    }
+  }
+
+  listSavedAlbums(): Album[] {
+    const stmt = this.db.prepare('SELECT source, album_id, album_json FROM saved_albums ORDER BY added_at DESC')
+    const out: Album[] = []
+    while (stmt.step()) {
+      const row = stmt.getAsObject()
+      const album = this.parseSavedAlbumRow(row)
+      if (album) out.push(album)
+    }
+    stmt.free()
+    return out
+  }
+
+  getSavedAlbum(source: MusicSource, albumId: string): Album | null {
+    const stmt = this.db.prepare(
+      'SELECT source, album_id, album_json FROM saved_albums WHERE source = ? AND album_id = ? LIMIT 1'
+    )
+    stmt.bind([source, albumId])
+    let album: Album | null = null
+    if (stmt.step()) album = this.parseSavedAlbumRow(stmt.getAsObject())
+    stmt.free()
+    return album
+  }
+
+  saveAlbum(album: Album): void {
+    if (!album || !album.id || !album.source) return
+    const normalized = this.normalizeSavedAlbum(album)
+    const existingStmt = this.db.prepare(
+      'SELECT added_at FROM saved_albums WHERE source = ? AND album_id = ? LIMIT 1'
+    )
+    existingStmt.bind([normalized.source, normalized.id])
+    let addedAt = Date.now()
+    if (existingStmt.step()) addedAt = Number(existingStmt.getAsObject().added_at ?? addedAt)
+    existingStmt.free()
+    this.db.run(
+      `INSERT INTO saved_albums (source, album_id, album_json, added_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source, album_id) DO UPDATE SET album_json = excluded.album_json`,
+      [normalized.source, normalized.id, JSON.stringify(normalized), addedAt]
+    )
+    this.persistNow()
+  }
+
+  removeSavedAlbum(source: MusicSource, albumId: string): void {
+    this.db.run('DELETE FROM saved_albums WHERE source = ? AND album_id = ?', [source, albumId])
     this.persistNow()
   }
 

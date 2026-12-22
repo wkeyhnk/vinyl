@@ -9,3 +9,4 @@ release/
 *.log
 .DS_Store
 Thumbs.db
+build/ffmpeg/

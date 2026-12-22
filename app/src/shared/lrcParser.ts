@@ -27,6 +27,84 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&nbsp;|&#160;|&#32;/g, ' ')
 }
 
+/** Normalizes lyric text for equality checks (case, spacing, zero-width, punctuation). */
+export function normalizeLyricText(text?: string): string {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+    .toLowerCase()
+    .replace(/[.,!?;:…"'«»“”‘’`~()[\]{}<>—–-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function lyricsTextEqual(a?: string, b?: string): boolean {
+  const na = normalizeLyricText(a)
+  const nb = normalizeLyricText(b)
+  return Boolean(na && nb && na === nb)
+}
+
+/** Translation that is actually different from the original line (never a duplicate). */
+export function getVisibleTranslation(
+  line: Pick<LyricLine, 'text' | 'translation'>
+): string | undefined {
+  const translation = line.translation?.trim()
+  if (!translation) return undefined
+  if (lyricsTextEqual(line.text, translation)) return undefined
+  return translation
+}
+
+/**
+ * Cleans parsed lyric rows: removes empty lines, duplicate rows with the same
+ * normalized text on/near the same timestamp, translations that duplicate the
+ * original, and title/artist header rows at 00:00 when track metadata is known.
+ */
+export function sanitizeLyricLines(
+  lines: LyricLine[],
+  track?: { title?: string; artist?: string }
+): LyricLine[] {
+  if (!Array.isArray(lines) || lines.length === 0) return []
+  const title = normalizeLyricText(track?.title)
+  const artist = normalizeLyricText(track?.artist)
+  const headerKeys = new Set<string>()
+  if (title) headerKeys.add(title)
+  if (artist) headerKeys.add(artist)
+  if (title && artist) {
+    headerKeys.add(normalizeLyricText(`${track?.title} ${track?.artist}`))
+    headerKeys.add(normalizeLyricText(`${track?.artist} ${track?.title}`))
+  }
+  const out: LyricLine[] = []
+  for (const input of lines) {
+    if (!input || typeof input.text !== 'string') continue
+    const text = input.text.trim()
+    if (!text) continue
+    const key = normalizeLyricText(text)
+    if (!key) continue
+    if (input.time <= 0.05 && headerKeys.has(key)) continue
+    const next: LyricLine = { ...input, text }
+    if (next.translation) {
+      if (lyricsTextEqual(next.text, next.translation)) delete next.translation
+      else next.translation = next.translation.trim()
+    }
+    const prev = out[out.length - 1]
+    if (
+      prev &&
+      lyricsTextEqual(prev.text, next.text) &&
+      Math.abs(next.time - prev.time) <= 0.35
+    ) {
+      if (!prev.words?.length && next.words?.length) prev.words = next.words
+      if (!prev.translation && next.translation) prev.translation = next.translation
+      if (next.endTime && (typeof prev.endTime !== 'number' || next.endTime > prev.endTime)) {
+        prev.endTime = next.endTime
+      }
+      continue
+    }
+    out.push(next)
+  }
+  return out
+}
+
 function parseTimestamp(minStr: string, secStr: string, fracStr?: string): number {
   const mins = Number(minStr)
   const secs = Number(secStr)
@@ -149,7 +227,7 @@ function attachTranslations(lines: LyricLine[], translationRaw?: string): void {
     }
     if (best >= 0) {
       const text = transEntries[best].text
-      if (text && text !== line.text) {
+      if (text && !lyricsTextEqual(line.text, text)) {
         line.translation = text
         used.add(best)
       }
@@ -205,7 +283,7 @@ export function parseYrc(raw: string, translationRaw?: string): LyricLine[] {
 
   lines.sort((a, b) => a.time - b.time)
   attachTranslations(lines, translationRaw)
-  return lines
+  return sanitizeLyricLines(lines)
 }
 
 /**
@@ -259,7 +337,7 @@ export function parseQrc(rawXmlOrBody: string, translationRaw?: string): LyricLi
 
   lines.sort((a, b) => a.time - b.time)
   attachTranslations(lines, translationRaw)
-  return lines
+  return sanitizeLyricLines(lines)
 }
 
 export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
@@ -304,13 +382,18 @@ export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
     if (entry.words) item.words = entry.words
     const prev = merged[merged.length - 1]
     if (prev && Math.abs(prev.time - item.time) < 0.05) {
-      // Duplicate tags of the exact same text collapse into one line.
-      if (prev.text === item.text && !prev.words && !item.words) continue
+      // Duplicate tags of the same normalized text collapse into one line,
+      // including enhanced-Word rows carrying word timing.
+      if (lyricsTextEqual(prev.text, item.text)) {
+        if (!prev.words?.length && item.words?.length) prev.words = item.words
+        continue
+      }
+      if (prev.translation && lyricsTextEqual(prev.translation, item.text)) continue
       // Inline bilingual lyrics share a timestamp, but credit/metadata lines
       // must stay separate so they are never promoted to a translation.
       if (
         !prev.translation &&
-        prev.text !== item.text &&
+        !lyricsTextEqual(prev.text, item.text) &&
         !isCreditLyricLine(prev.text) &&
         !isCreditLyricLine(item.text)
       ) {
@@ -340,7 +423,7 @@ export function parseLrc(raw: string, translationRaw?: string): LyricLine[] {
   }
 
   attachTranslations(merged, translationRaw)
-  return merged
+  return sanitizeLyricLines(merged)
 }
 
 /** Returns the hard upper bound for a line's vocal sweep (next line, explicit end, or track end). */
@@ -414,6 +497,21 @@ export function findPreviousLyricIndex(lines: LyricLine[], currentTime: number):
     }
   }
   return ans
+}
+
+/**
+ * Upcoming line to show as an inactive preview while no line is active:
+ * the first lyric before its timestamp, or the next lyric during an explicit gap.
+ */
+export function findPreviewLyricIndex(lines: LyricLine[], currentTime: number): number {
+  if (lines.length === 0) return -1
+  if (findActiveLyricIndex(lines, currentTime) >= 0) return -1
+  const leadTime = currentTime + 0.05
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (line && line.time > leadTime && line.text?.trim()) return i
+  }
+  return -1
 }
 
 export function findActiveLyricIndex(lines: LyricLine[], currentTime: number): number {

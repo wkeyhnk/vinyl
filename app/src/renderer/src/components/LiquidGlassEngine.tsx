@@ -29,6 +29,7 @@ const GLASS_SURFACE_SELECTOR = [
   '.shelf-search-pill',
   '.cf-corner-dock',
   '.bottom-player-capsule',
+  '.player-volume-pill',
   '.player-upper-pill',
   '.player-main-pill',
   '.collage-search-pill',

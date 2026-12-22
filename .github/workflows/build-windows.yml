@@ -33,6 +33,11 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      - name: Cache bundled Windows FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: app/build/ffmpeg
+          key: win-ffmpeg-n9.1-55-g7b14643730-lgpl
       - name: Package installer and portable exe
         run: npm run package:win
         env:

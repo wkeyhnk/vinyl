@@ -56,6 +56,7 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const crossAlbumHop = useAppStore((s) => s.crossAlbumHop)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const favoriteKeys = useAppStore((s) => s.favoriteKeys)
+  const savedAlbumKeys = useAppStore((s) => s.savedAlbumKeys)
   const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
   const openPlaylistTracksPicker = useAppStore((s) => s.openPlaylistTracksPicker)
@@ -456,6 +457,32 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
             >
               <Shuffle size={15} />
               {__t("Shuffle")}</button>
+            {!isPlaylist && selectedAlbum && selectedAlbum.source !== 'local' && (() => {
+              const albumSaved = savedAlbumKeys.has(
+                `${selectedAlbum.source}::${selectedAlbum.id}`
+              )
+              return (
+                <button
+                  type="button"
+                  className={`detail-action-pill album-collect-pill ${albumSaved ? 'is-collected' : ''}`}
+                  onClick={() => void toggleCollectAlbum(selectedAlbum)}
+                  disabled={selectedAlbumLoading}
+                  title={
+                    albumSaved
+                      ? __t("Remove album from saved library")
+                      : __t("Add album to library")
+                  }
+                  aria-pressed={albumSaved}
+                >
+                  <Heart
+                    size={15}
+                    fill={albumSaved ? 'currentColor' : 'none'}
+                    style={albumSaved ? { color: '#fb7185' } : undefined}
+                  />
+                  {albumSaved ? __t("In library") : __t("Add to library")}
+                </button>
+              )
+            })()}
             {!isPlaylist && selectedAlbum && (
               <button
                 className={`detail-action-pill ${crossAlbumHop ? 'active-hop' : ''}`}

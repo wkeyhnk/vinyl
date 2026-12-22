@@ -1,4 +1,4 @@
-import { isCreditLyricLine, parseLrc } from '../../shared/lrcParser'
+import { isCreditLyricLine, parseLrc, sanitizeLyricLines } from '../../shared/lrcParser'
 import type { LyricLine, LyricResult, Track } from '../../shared/types'
 
 export { isCreditLyricLine }
@@ -273,7 +273,10 @@ function looksLikeCreditContinuation(text: string): boolean {
 }
 
 /** Removes credit blocks including continuation lines sharing the credit timestamp. */
-export function sanitizeSyncedLines(lines: LyricLine[]): LyricLine[] {
+export function sanitizeSyncedLines(
+  lines: LyricLine[],
+  track?: { title?: string; artist?: string }
+): LyricLine[] {
   if (!Array.isArray(lines) || lines.length === 0) return []
   const creditTimes = new Set<number>()
   for (const line of lines) {
@@ -281,7 +284,7 @@ export function sanitizeSyncedLines(lines: LyricLine[]): LyricLine[] {
       creditTimes.add(Math.round(line.time * 100) / 100)
     }
   }
-  return lines.filter((line) => {
+  const filtered = lines.filter((line) => {
     const text = line.text.trim()
     if (isCreditLyricLine(text)) return false
     const t = Math.round(line.time * 100) / 100
@@ -290,17 +293,18 @@ export function sanitizeSyncedLines(lines: LyricLine[]): LyricLine[] {
     if (creditTimes.has(t) && looksLikeCreditContinuation(text)) return false
     // Some NetEase credit continuations end with a trailing colon / semicolon.
     if (line.time <= 3 && /[:：;]\s*$/.test(text)) return false
-    return text.length > 0
+    return Number.isFinite(line.time) && line.time >= 0 && text.length > 0
   })
+  return sanitizeLyricLines(filtered, track)
 }
 
-function parseSynced(raw: string): LyricLine[] {
+function parseSynced(raw: string, track?: { title?: string; artist?: string }): LyricLine[] {
   const text = String(raw ?? '').trim()
   if (!text || !SYNCED_TAG_RE.test(text)) return []
   const parsed = parseLrc(text).filter(
     (line) => Number.isFinite(line.time) && line.time >= 0 && line.text.trim().length > 0
   )
-  return sanitizeSyncedLines(parsed)
+  return sanitizeSyncedLines(parsed, track)
 }
 
 export interface MatchEvaluation {
@@ -540,7 +544,7 @@ async function fetchLrclibCandidate(track: Track, deadline: number): Promise<Syn
         if (!res.ok) return null
         const json = (await res.json().catch(() => null)) as any
         const raw = String(json?.syncedLyrics ?? '')
-        const lines = parseSynced(raw)
+        const lines = parseSynced(raw, track)
         if (lines.length === 0) return null
         const evaluation = evaluateMatch(
           plan,
@@ -582,7 +586,7 @@ async function fetchLrclibCandidate(track: Track, deadline: number): Promise<Syn
     let best: SyncedCandidate | null = null
     for (const item of list.slice(0, 12)) {
       const raw = String(item?.syncedLyrics ?? '')
-      const lines = parseSynced(raw)
+      const lines = parseSynced(raw, track)
       if (lines.length === 0) continue
       const evaluation = evaluateMatch(
         plan,
@@ -676,7 +680,7 @@ async function fetchNeteaseCandidate(track: Track, deadline: number): Promise<Sy
     if (!lyricRes.ok) return null
     const lyricJson = (await lyricRes.json().catch(() => null)) as any
     const raw = String(lyricJson?.lrc?.lyric ?? '')
-    const lines = parseSynced(raw)
+    const lines = parseSynced(raw, track)
     if (lines.length === 0) return null
     return {
       lines,

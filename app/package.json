@@ -13,7 +13,7 @@
     "test": "vitest run",
     "package:linux": "electron-vite build && electron-builder --linux --publish never -c.electronDist=node_modules/electron/dist",
     "package:linux:dir": "electron-vite build && electron-builder --linux --dir --publish never -c.electronDist=node_modules/electron/dist",
-    "package:win": "electron-vite build && electron-builder --win --publish never"
+    "package:win": "node scripts/fetch-win-ffmpeg.mjs && electron-vite build && electron-builder --win --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
