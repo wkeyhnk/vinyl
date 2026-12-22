@@ -17,6 +17,7 @@ import {
   type AppSettings,
   type ArtistDetail,
   type AudioDspSettings,
+  type CollageMode,
   type AudioQuality,
   type AuthStatus,
   type CreatePlaylistResult,
@@ -200,6 +201,7 @@ export interface AppState {
   shelfReturnOrigin: ShelfReturnOrigin | null
   /** Shelf tab from which the current album/playlist detail was opened. */
   detailOriginTab: ShelfTab | null
+  collageMode: CollageMode
   shelfFocusTargetId: string | null
   shelfFocusNonce: number
   shelfReturnFirstNonce: number
@@ -207,6 +209,12 @@ export interface AppState {
   favoriteKeys: Set<string>
   /** Composite `${source}::${albumId}` keys of user-saved external albums. */
   savedAlbumKeys: Set<string>
+  /** Experimental track wall pins (user-curated). */
+  wallTracks: Track[]
+  wallKeys: Set<string>
+  /** Unified track library per source space for the "All songs" tab. */
+  allTracksBySource: Partial<Record<LibrarySource, Track[]>>
+  allTracksLoadingBySource: Partial<Record<LibrarySource, boolean>>
 
   // Search (scoped strictly to activeSource)
   searchKeyword: string
@@ -288,7 +296,9 @@ export interface AppState {
   ) => Promise<void>
   loadMoreGuessYouLike: (appendToQueue?: boolean) => Promise<Track[]>
   startGuessYouLikeRadio: (startIndex?: number) => Promise<void>
-  refreshSource: (source: LibrarySource) => Promise<void>
+  refreshSource: (source: LibrarySource, options?: { force?: boolean }) => Promise<void>
+  loadAllTracks: (source: LibrarySource, force?: boolean) => Promise<void>
+  loadWallTracks: () => Promise<void>
   refreshAuthStatuses: () => Promise<void>
   refreshLocalFolders: () => Promise<void>
   pickAndAddLocalFolder: () => Promise<boolean>
@@ -313,8 +323,11 @@ export interface AppState {
   setShelfScrollLeft: (scrollLeft: number) => void
   openPlayerView: () => void
   openSearchView: (initialKeyword?: string) => void
-  openCollageView: () => void
+  openCollageView: (mode?: CollageMode) => void
+  setCollageMode: (mode: CollageMode) => void
   goBack: () => void
+  goForward: () => Promise<void>
+  canGoForward: boolean
   goToShelf: () => void
   focusFirstAlbumOnShelf: () => void
   focusPlayingAlbumOnShelf: () => void
@@ -362,6 +375,9 @@ export interface AppState {
   cyclePlaybackMode: () => void
   toggleLikeTrack: (track: Track) => Promise<void>
   toggleCollectAlbum: (album: Album) => Promise<void>
+  addToWall: (track: Track) => Promise<void>
+  removeFromWall: (track: Track) => Promise<void>
+  toggleWallTrack: (track: Track) => Promise<void>
   openPlaylistPicker: (track: Track) => void
   closePlaylistPicker: () => void
   addTrackToPlaylist: (playlist: Playlist, track: Track) => Promise<PlaylistMutationResult>
@@ -462,6 +478,43 @@ let prefetchedNextPlan: {
   trackKey: string
 } | null = null
 
+interface NavSnapshot {
+  activeView: ActiveView
+  activeSource: LibrarySource
+  shelfTab: ShelfTab
+  collageMode: CollageMode
+  album?: Album | null
+  playlist?: Playlist | null
+  artist?: { source: MusicSource; name: string; hintId?: string } | null
+  searchKeyword?: string
+  shelfReturnOrigin?: ShelfReturnOrigin | null
+}
+
+let forwardHistory: NavSnapshot[] = []
+let suppressForwardClear = false
+
+function captureNavSnapshot(state: AppState): NavSnapshot {
+  const shelfTab = state.spaces[state.activeSource]?.shelfTab ?? 'albums'
+  return {
+    activeView: state.activeView,
+    activeSource: state.activeSource,
+    shelfTab,
+    collageMode: state.collageMode,
+    album: state.activeView === 'albumDetail' ? state.selectedAlbum : null,
+    playlist: state.activeView === 'playlistDetail' ? state.selectedPlaylist : null,
+    artist:
+      state.activeView === 'artistDetail' && state.selectedArtist
+        ? {
+            source: state.selectedArtist.source,
+            name: state.selectedArtist.name,
+            hintId: state.selectedArtistHintId ?? undefined
+          }
+        : null,
+    searchKeyword: state.activeView === 'search' ? state.searchKeyword : undefined,
+    shelfReturnOrigin: state.shelfReturnOrigin
+  }
+}
+
 const LAST_PLAYBACK_STORAGE_KEY = 'vinyl_last_playback_v1'
 const MAX_LYRICS_MEM_CACHE = 24
 const rendererLyricsCache = new Map<string, LyricLine[]>()
@@ -555,6 +608,22 @@ function persistPlaybackSession(state: AppState, immediate = false): void {
   if (window.vinylAPI) {
     void window.vinylAPI.saveSettings({ lastPlayback: payload })
   }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
 }
 
 function cleanErrorMessage(raw: string): string {
@@ -818,12 +887,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   playerTransitionOrigin: null,
   shelfReturnOrigin: null,
   detailOriginTab: null,
+  collageMode: 'albums',
+  canGoForward: false,
   shelfFocusTargetId: null,
   shelfFocusNonce: 0,
   shelfReturnFirstNonce: 0,
   hiddenItems: [],
   favoriteKeys: new Set<string>(),
   savedAlbumKeys: new Set<string>(),
+  wallTracks: [],
+  wallKeys: new Set<string>(),
+  allTracksBySource: {},
+  allTracksLoadingBySource: {},
 
   searchKeyword: '',
   searchResult: null,
@@ -1243,10 +1318,36 @@ export const useAppStore = create<AppState>((set, get) => ({
         void get().refreshLocalFolders()
       }
       void get().refreshAuthStatuses()
-      void get().refreshSource(source)
+      void get().refreshSource(source, { force: true })
       if (source !== 'local' && get().spaces.all?.loaded) {
-        void get().refreshSource('all')
+        void get().refreshSource('all', { force: false })
       }
+      const tracksState = get().allTracksBySource
+      if (tracksState[source] || tracksState.all) {
+        void get().loadAllTracks(source, true)
+        if (tracksState.all) void get().loadAllTracks('all', true)
+      }
+    })
+    window.vinylAPI.onShelfUpdated(({ source, shelf }) => {
+      if (source === 'all') return
+      set((state) => ({
+        spaces: {
+          ...state.spaces,
+          [source]: {
+            ...state.spaces[source],
+            shelf,
+            loaded: true,
+            loading: false
+          }
+        }
+      }))
+      if (get().spaces.all?.loaded) {
+        void get().refreshSource('all', { force: false })
+      }
+    })
+    window.vinylAPI.onAllTracksUpdated((source) => {
+      void get().loadAllTracks(source, false)
+      if (source !== 'all') void get().loadAllTracks('all', false)
     })
     window.vinylAPI.onRemoteCommand((cmd) => {
       if (cmd === 'toggle') void get().togglePlayPause()
@@ -1348,10 +1449,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (window.vinylAPI) {
-      const [favTracks, hidden, savedAlbums] = await Promise.all([
+      const [favTracks, hidden, savedAlbums, wallTracks] = await Promise.all([
         window.vinylAPI.getVinylPlaylistTracks(FAVORITES_PLAYLIST_ID).catch(() => []),
         window.vinylAPI.getHiddenItems().catch(() => []),
-        window.vinylAPI.listSavedAlbums().catch(() => [])
+        window.vinylAPI.listSavedAlbums().catch(() => []),
+        window.vinylAPI.listWallTracks().catch(() => [])
       ])
       set({
         favoriteKeys: new Set(favTracks.map((t) => favoriteTrackKey(t))),
@@ -1360,7 +1462,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           savedAlbums
             .filter((a) => a && a.source && a.id)
             .map((a) => albumRefKey(a.source, a.id))
-        )
+        ),
+        wallTracks,
+        wallKeys: new Set(wallTracks.map((t) => favoriteTrackKey(t)))
       })
     }
 
@@ -1400,10 +1504,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       showOnboarding: needsOnboarding
     })
     if (needsOnboarding) {
-      void get().refreshSource(preloadSource)
+      void get().refreshSource(preloadSource, { force: false })
       return
     }
-    await get().refreshSource(initialSource)
+    await get().refreshSource(initialSource, { force: false })
   },
 
   refreshLocalFolders: async () => {
@@ -1424,8 +1528,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ authStatuses: nextStatuses })
   },
 
-  refreshSource: async (source: LibrarySource) => {
+  refreshSource: async (source: LibrarySource, options?: { force?: boolean }) => {
     if (!window.vinylAPI) return
+    const force = options?.force !== false
     set((s) => ({
       spaces: {
         ...s.spaces,
@@ -1450,8 +1555,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const [shelfRes, playlistsRes] = await Promise.allSettled([
-      window.vinylAPI.getAlbumShelf(source),
-      window.vinylAPI.getPlaylists(source)
+      window.vinylAPI.getAlbumShelf(source, force),
+      window.vinylAPI.getPlaylists(source, force)
     ])
     const shelfOk = shelfRes.status === 'fulfilled' ? shelfRes.value : null
     const playlistsOk =
@@ -1498,9 +1603,48 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  loadAllTracks: async (source: LibrarySource, force = false) => {
+    if (!window.vinylAPI) return
+    const existing = get().allTracksBySource[source]
+    if (existing && !force) {
+      // Cached list is already visible; still ask main for a stale-while-revalidate touch.
+      set((s) => ({
+        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
+      }))
+    } else {
+      set((s) => ({
+        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: true }
+      }))
+    }
+    try {
+      const tracks = await window.vinylAPI.getAllTracks(source, Boolean(force))
+      set((s) => ({
+        allTracksBySource: { ...s.allTracksBySource, [source]: tracks },
+        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
+      }))
+    } catch {
+      set((s) => ({
+        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
+      }))
+    }
+  },
+
+  loadWallTracks: async () => {
+    if (!window.vinylAPI) return
+    const tracks = await window.vinylAPI.listWallTracks().catch(() => [] as Track[])
+    set({
+      wallTracks: tracks,
+      wallKeys: new Set(tracks.map((t) => favoriteTrackKey(t)))
+    })
+  },
+
   setActiveSource: async (source: LibrarySource) => {
     const prev = get().activeSource
     if (prev === source && get().activeView === 'shelf') return
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     set({
       activeSource: source,
       activeView: 'shelf',
@@ -1512,12 +1656,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().updateSettings({ lastSource: source })
     const space = get().spaces[source]
     if (!space.loaded) {
-      await get().refreshSource(source)
+      await get().refreshSource(source, { force: false })
     }
   },
 
   setShelfTab: (tab: ShelfTab) => {
     const src = get().activeSource
+    if (get().spaces[src]?.shelfTab === tab) return
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     set((s) => ({
       spaces: {
         ...s.spaces,
@@ -1756,6 +1905,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openAlbum: async (album: Album, origin?: OpenDetailOrigin) => {
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     const requestId = ++albumRequestSeq
     const matchesCurrent = () => {
       const cur = get().selectedAlbum
@@ -1821,6 +1974,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openPlaylist: async (playlist: Playlist, origin?: OpenDetailOrigin) => {
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     const requestId = ++playlistRequestSeq
     const matchesCurrent = () => {
       const cur = get().selectedPlaylist
@@ -1870,6 +2027,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   ) => {
     const cleanName = artistName.trim()
     if (!cleanName) return
+    if (!fromRefresh && !suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     const requestId = ++artistRequestSeq
     if (fromRefresh) {
       set({
@@ -2059,6 +2220,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().showToast(__t("First select an album or track to start playing"))
       return
     }
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     const { activeView, selectedAlbum, detailPalette } = get()
     const detailEl =
       activeView === 'albumDetail' || activeView === 'playlistDetail'
@@ -2086,6 +2251,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openSearchView: (initialKeyword?: string) => {
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     set((s) => {
       const nextStack = pushViewStack(s.viewStack, s.activeView, 'search')
       return {
@@ -2100,18 +2269,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  openCollageView: () => {
+  openCollageView: (mode?: CollageMode) => {
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     set((s) => {
       const nextStack = pushViewStack(s.viewStack, s.activeView, 'collage')
       return {
         viewStack: nextStack,
         previousView: nextStack[nextStack.length - 1] ?? 'shelf',
-        activeView: 'collage'
+        activeView: 'collage',
+        ...(mode ? { collageMode: mode } : {})
       }
     })
   },
 
+  setCollageMode: (mode: CollageMode) => {
+    set({ collageMode: mode })
+  },
+
   goBack: () => {
+    const stateBefore = get()
+    const canNavigateBack =
+      stateBefore.activeView !== 'shelf' || stateBefore.viewStack.length > 0
+    if (!canNavigateBack) return
+    forwardHistory = [...forwardHistory.slice(-29), captureNavSnapshot(stateBefore)]
+    if (!stateBefore.canGoForward) set({ canGoForward: true })
     const {
       activeView,
       viewStack,
@@ -2236,7 +2420,72 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  goForward: async () => {
+    const snapshot = forwardHistory[forwardHistory.length - 1]
+    if (!snapshot) return
+    forwardHistory = forwardHistory.slice(0, -1)
+    set({ canGoForward: forwardHistory.length > 0 })
+    suppressForwardClear = true
+    try {
+      const state = get()
+      if (state.activeSource !== snapshot.activeSource) {
+        set({
+          activeSource: snapshot.activeSource,
+          selectedAlbum: null,
+          selectedPlaylist: null,
+          detailOriginTab: null
+        })
+      }
+      set((s) => ({
+        spaces: {
+          ...s.spaces,
+          [snapshot.activeSource]: {
+            ...s.spaces[snapshot.activeSource],
+            shelfTab: snapshot.shelfTab
+          }
+        },
+        collageMode: snapshot.collageMode
+      }))
+      if (snapshot.activeView === 'shelf') {
+        set({
+          activeView: 'shelf',
+          previousView: 'shelf',
+          viewStack: [],
+          showLyrics: false,
+          detailOriginTab: null
+        })
+      } else if (snapshot.activeView === 'albumDetail' && snapshot.album) {
+        await get().openAlbum(snapshot.album)
+      } else if (snapshot.activeView === 'playlistDetail' && snapshot.playlist) {
+        await get().openPlaylist(snapshot.playlist)
+      } else if (snapshot.activeView === 'artistDetail' && snapshot.artist) {
+        await get().openArtist(
+          snapshot.artist.source,
+          snapshot.artist.name,
+          snapshot.artist.hintId,
+          undefined
+        )
+      } else if (snapshot.activeView === 'player') {
+        if (get().currentTrack) get().openPlayerView()
+        else set({ activeView: 'shelf', viewStack: [], previousView: 'shelf' })
+      } else if (snapshot.activeView === 'search') {
+        get().openSearchView(snapshot.searchKeyword || undefined)
+        if (snapshot.searchKeyword?.trim()) await get().runSearch(snapshot.searchKeyword)
+      } else if (snapshot.activeView === 'collage') {
+        get().openCollageView(snapshot.collageMode)
+      } else {
+        set({ activeView: 'shelf', previousView: 'shelf', viewStack: [] })
+      }
+    } finally {
+      suppressForwardClear = false
+    }
+  },
+
   goToShelf: () => {
+    if (!suppressForwardClear) {
+      forwardHistory = []
+      set({ canGoForward: false })
+    }
     const {
       activeView,
       activeSource,
@@ -2719,7 +2968,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!stillCurrent()) return false
       let resolution: Awaited<ReturnType<NonNullable<typeof window.vinylAPI>['resolveStream']>>
       try {
-        resolution = await window.vinylAPI!.resolveStream(candidate, q)
+        resolution = await withTimeout(
+          window.vinylAPI!.resolveStream(candidate, q),
+          18000,
+          'resolveStream'
+        )
       } catch (err) {
         attemptErrors.push(cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed")))
         return false
@@ -2773,10 +3026,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         isPlaying: false
       })
       try {
-        await audioEngine?.loadAndPlay(candidate, resolution.url, {
-          ...transitionOpts,
-          suppressPlayback: clipMode
-        })
+        if (audioEngine) {
+          await withTimeout(
+            audioEngine.loadAndPlay(candidate, resolution.url, {
+              ...transitionOpts,
+              suppressPlayback: clipMode
+            }),
+            32000,
+            'loadAndPlay'
+          )
+        }
         if (!stillCurrent()) return false
         finalNotice = resolution.notice
         return true
@@ -2828,10 +3087,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           isPlaying: false
         })
         try {
-          await audioEngine?.loadAndPlay(pf.candidate, pf.resolution.url, {
-            ...transitionOpts,
-            suppressPlayback: clipMode
-          })
+          if (audioEngine) {
+            await withTimeout(
+              audioEngine.loadAndPlay(pf.candidate, pf.resolution.url, {
+                ...transitionOpts,
+                suppressPlayback: clipMode
+              }),
+              32000,
+              'loadAndPlay'
+            )
+          }
           if (!stillCurrent()) return
           finalNotice = pf.resolution.notice
           started = true
@@ -3570,6 +3835,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  addToWall: async (track: Track) => {
+    if (!window.vinylAPI) return
+    const key = favoriteTrackKey(track)
+    if (get().wallKeys.has(key)) return
+    const res = await window.vinylAPI.addWallTrack(track).catch(() => ({ ok: false, added: false }))
+    if (!res.ok) return
+    set((s) => {
+      const wallKeys = new Set(s.wallKeys)
+      wallKeys.add(key)
+      const exists = s.wallTracks.some((t) => favoriteTrackKey(t) === key)
+      return {
+        wallKeys,
+        wallTracks: exists ? s.wallTracks : [...s.wallTracks, track]
+      }
+    })
+    if (res.added) get().showToast(__tTpl("Added to wall: \"{0}\"", [track.title]))
+  },
+
+  removeFromWall: async (track: Track) => {
+    if (!window.vinylAPI) return
+    const key = favoriteTrackKey(track)
+    if (!get().wallKeys.has(key)) return
+    await window.vinylAPI.removeWallTrack(track.source, track.id).catch(() => null)
+    set((s) => {
+      const wallKeys = new Set(s.wallKeys)
+      wallKeys.delete(key)
+      return {
+        wallKeys,
+        wallTracks: s.wallTracks.filter((t) => favoriteTrackKey(t) !== key)
+      }
+    })
+    get().showToast(__tTpl("Removed from wall: \"{0}\"", [track.title]))
+  },
+
+  toggleWallTrack: async (track: Track) => {
+    if (get().wallKeys.has(favoriteTrackKey(track))) await get().removeFromWall(track)
+    else await get().addToWall(track)
+  },
+
   toggleCollectAlbum: async (album: Album) => {
     if (!window.vinylAPI) return
     const key = albumRefKey(album.source, album.id)
@@ -3715,7 +4019,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       (k) => st.spaces[k].loaded || k === st.activeSource
     )
     const results = await Promise.all(
-      keys.map(async (k) => ({ key: k, playlists: await window.vinylAPI!.getPlaylists(k).catch(() => null) }))
+      keys.map(async (k) => ({ key: k, playlists: await window.vinylAPI!.getPlaylists(k, true).catch(() => null) }))
     )
     set((s) => {
       const next = { ...s.spaces }
@@ -4189,7 +4493,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       let created = res.playlist
       // Refresh source playlists so new playlist is persisted in store
-      const refreshed = await window.vinylAPI.getPlaylists(source).catch(() => null)
+      const refreshed = await window.vinylAPI.getPlaylists(source, true).catch(() => null)
       if (refreshed && refreshed.length > 0) {
         set((s) => ({
           spaces: {

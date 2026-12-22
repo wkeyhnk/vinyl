@@ -299,10 +299,19 @@ export class VkMusicProvider implements OnlineMusicProvider {
     const ses = session.fromPartition(VK_LOGIN_PARTITION)
     await applyCurrentProxyToSession(ses).catch(() => {})
     await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] }).catch(() => {})
+    // VK blocks its embedded/mobile login flow with "Вход не завершён". Use the normal
+    // desktop login page and a desktop Chromium UA for every window in this partition.
+    try {
+      ses.setUserAgent(UA, 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7')
+    } catch {
+      // ignore
+    }
     const parent = this.ctx.getMainWindow()
     const win = new BrowserWindow({
-      width: 520,
-      height: 740,
+      width: 560,
+      height: 760,
+      minWidth: 460,
+      minHeight: 620,
       parent: parent ?? undefined,
       modal: Boolean(parent),
       show: false,
@@ -313,20 +322,47 @@ export class VkMusicProvider implements OnlineMusicProvider {
         session: ses,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: true
+        sandbox: false
       }
     })
     try {
-      win.webContents.setUserAgent(VK_MOBILE_UA)
+      win.webContents.setUserAgent(UA)
     } catch {
       // ignore
     }
     win.once('ready-to-show', () => win.show())
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) void win.loadURL(url)
+      if (!/^https?:\/\//i.test(url)) return { action: 'deny' }
+      // VK ID / OAuth often opens a child window. Let it open as a real child in the
+      // same session so the login flow keeps its opener and completes normally.
+      if (/vk\.(com|ru)|id\.vk\.com|vk\.id/i.test(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 700,
+            parent: win,
+            autoHideMenuBar: true,
+            backgroundColor: '#111317',
+            webPreferences: {
+              session: ses,
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: false
+            }
+          }
+        }
+      }
+      void win.loadURL(url).catch(() => {})
       return { action: 'deny' }
     })
-    await win.loadURL('https://m.vk.com/login').catch(() => {})
+    win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+      // -3 (ERR_ABORTED) is a normal redirect from vk.com to vk.ru.
+      if (errorCode !== -3) {
+        console.warn('[vk-login] load failed', errorCode, errorDescription, validatedURL)
+      }
+    })
+    await win.loadURL('https://vk.com/login').catch(() => {})
 
     return new Promise<AuthStatus>((resolve) => {
       let settled = false
@@ -383,7 +419,7 @@ export class VkMusicProvider implements OnlineMusicProvider {
           for (const u of htmlUrls) {
             const res = await fetch(u, {
               headers: {
-                'User-Agent': VK_MOBILE_UA,
+                'User-Agent': UA,
                 Cookie: cookieHeader,
                 'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7'
               }

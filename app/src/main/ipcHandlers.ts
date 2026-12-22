@@ -354,10 +354,14 @@ export function registerIpcHandlers(deps: {
       .replace(/\s+/g, ' ')
       .trim()
 
-  const readProviderPlaylists = async (src: MusicSource): Promise<Playlist[]> => {
+  const PLAYLIST_CACHE_TTL = 5 * 60 * 1000
+  const readProviderPlaylists = async (src: MusicSource, force = false): Promise<Playlist[]> => {
     const cacheKey = providerPlaylistsCacheKey(src)
     const cachedHit = db.getJsonCache<{ at: number; items: Playlist[] }>(cacheKey)
     const cached = Array.isArray(cachedHit?.value?.items) ? cachedHit!.value.items : []
+    if (!force && cachedHit && Date.now() - cachedHit.updatedAt < PLAYLIST_CACHE_TTL) {
+      return cached
+    }
     try {
       const fresh = await registry.get(src).getPlaylists()
       if (Array.isArray(fresh)) {
@@ -387,54 +391,360 @@ export function registerIpcHandlers(deps: {
     if (tracks.length > 0) enqueueLyrics(tracks, false)
   }
 
-  ipcMain.handle('library:getAlbumShelf', async (_e, source: LibrarySource) => {
-    const hiddenKeys = getHiddenKeys()
-    const disabled = getDisabledSources()
-    const savedAlbums = db.listSavedAlbums()
-    if (source !== 'all') {
-      if (disabled.has(source)) return emptyShelf(source)
-      const savedForSource = savedAlbums.filter((a) => a.source === source)
-      let shelf: AlbumShelfResult
-      try {
-        shelf = await registry.get(source).getAlbumShelf()
-      } catch (err) {
-        if (savedForSource.length === 0) throw err
-        shelf = emptyShelf(source)
-      }
-      // Saved external albums are part of the user's library even when the
-      // provider is signed out or its own shelf does not list them.
-      shelf =
-        savedForSource.length > 0
-          ? mergeSavedAlbumsIntoShelf(shelf, savedForSource)
-          : shelf
-      enqueueShelfLyrics(shelf)
-      return filterShelfForHidden(shelf, hiddenKeys)
-    }
-    const connected = await getConnectedSources()
-    const settled = await Promise.allSettled(
-      connected.map(async (src) => ({ source: src, shelf: await registry.get(src).getAlbumShelf() }))
-    )
-    const groups: Array<{ source: MusicSource; albums: Album[] }> = []
-    // Put saved albums first so untouched saved releases win tie-break ordering
-    // inside the unified shelf while still respecting play-count ranking.
-    for (const saved of savedAlbums) {
-      groups.push({ source: saved.source, albums: [saved] })
-    }
-    for (const item of settled) {
-      if (item.status !== 'fulfilled') continue
-      const { source: src, shelf } = item.value
-      groups.push({
-        source: src,
-        albums: [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]
+  const SHELF_FRESH_MS = 10 * 60 * 1000
+  const ALL_TRACKS_FRESH_MS = 3 * 60 * 1000
+  const shelfInFlight = new Map<MusicSource, Promise<AlbumShelfResult>>()
+  const allTracksInFlight = new Map<LibrarySource, Promise<Track[]>>()
+  const allTracksMem = new Map<LibrarySource, { at: number; tracks: Track[] }>()
+  const shelfCacheKey = (source: MusicSource) => `shelf-cache:v4:${source}`
+  const allTracksCacheKey = (source: LibrarySource) => `all-tracks-cache:v4:${source}`
+  const playlistTracksCacheKey = (source: MusicSource, playlistId: string) =>
+    `all-tracks-pl:v3:${source}:${playlistId}`
+
+  const processProviderShelf = (
+    source: MusicSource,
+    raw: AlbumShelfResult,
+    hiddenKeys: Set<string>,
+    savedAlbums: Album[]
+  ): AlbumShelfResult => {
+    const savedForSource = savedAlbums.filter((a) => a.source === source)
+    const withSaved =
+      savedForSource.length > 0 ? mergeSavedAlbumsIntoShelf(raw, savedForSource) : raw
+    return filterShelfForHidden(withSaved, hiddenKeys)
+  }
+
+  const refreshProviderShelf = (source: MusicSource): Promise<AlbumShelfResult> => {
+    const existing = shelfInFlight.get(source)
+    if (existing) return existing
+    const task = (async () => {
+      const shelf = await registry.get(source).getAlbumShelf()
+      db.setJsonCache(shelfCacheKey(source), shelf)
+      return shelf
+    })().finally(() => {
+      shelfInFlight.delete(source)
+    })
+    shelfInFlight.set(source, task)
+    return task
+  }
+
+  const scheduleProviderShelfRefresh = (source: MusicSource): void => {
+    if (shelfInFlight.has(source)) return
+    void refreshProviderShelf(source)
+      .then((raw) => {
+        windowManager.emitShelfUpdated(
+          source,
+          processProviderShelf(source, raw, getHiddenKeys(), db.listSavedAlbums())
+        )
       })
+      .catch(() => {
+        // keep serving the cached shelf when a background refresh fails
+      })
+  }
+
+  const getProviderShelfWithCache = async (
+    source: MusicSource,
+    force: boolean
+  ): Promise<{ shelf: AlbumShelfResult; fromCache: boolean }> => {
+    const cached = db.getJsonCache<AlbumShelfResult>(shelfCacheKey(source))
+    if (cached?.value && !force) {
+      if (Date.now() - cached.updatedAt > SHELF_FRESH_MS) scheduleProviderShelfRefresh(source)
+      return { shelf: cached.value, fromCache: true }
     }
-    const merged = mergeAlbums(groups)
-    const unified = buildUnifiedShelf(merged, 'all')
-    enqueueShelfLyrics(unified)
-    return filterShelfForHidden(unified, hiddenKeys)
+    try {
+      const shelf = await refreshProviderShelf(source)
+      return { shelf, fromCache: false }
+    } catch (err) {
+      if (cached?.value) return { shelf: cached.value, fromCache: true }
+      throw err
+    }
+  }
+
+  ipcMain.handle(
+    'library:getAlbumShelf',
+    async (_e, source: LibrarySource, force = false) => {
+      const hiddenKeys = getHiddenKeys()
+      const disabled = getDisabledSources()
+      const savedAlbums = db.listSavedAlbums()
+      if (source !== 'all') {
+        if (disabled.has(source)) return emptyShelf(source)
+        const savedForSource = savedAlbums.filter((a) => a.source === source)
+        let raw: AlbumShelfResult
+        try {
+          const result = await getProviderShelfWithCache(source, Boolean(force))
+          raw = result.shelf
+        } catch (err) {
+          if (savedForSource.length === 0) throw err
+          raw = emptyShelf(source)
+        }
+        const shelf = processProviderShelf(source, raw, hiddenKeys, savedAlbums)
+        enqueueShelfLyrics(shelf)
+        return shelf
+      }
+
+      const connected = await getConnectedSources()
+      const groups: Array<{ source: MusicSource; albums: Album[] }> = []
+      for (const saved of savedAlbums) {
+        groups.push({ source: saved.source, albums: [saved] })
+      }
+      const shelves = await Promise.all(
+        connected.map(async (src) => {
+          try {
+            const result = await getProviderShelfWithCache(src, Boolean(force))
+            return { source: src, shelf: result.shelf }
+          } catch {
+            return null
+          }
+        })
+      )
+      for (const item of shelves) {
+        if (!item) continue
+        groups.push({
+          source: item.source,
+          albums: [
+            ...item.shelf.visibleAlbums,
+            ...item.shelf.hiddenAlbums,
+            ...(item.shelf.singles ?? [])
+          ]
+        })
+      }
+      const merged = mergeAlbums(groups)
+      const unified = buildUnifiedShelf(merged, 'all')
+      enqueueShelfLyrics(unified)
+      return filterShelfForHidden(unified, hiddenKeys)
+    }
+  )
+
+  const collectShelfTracks = async (source: MusicSource, shelf: AlbumShelfResult): Promise<Track[]> => {
+    const out: Track[] = []
+    const seen = new Set<string>()
+    const albums = [
+      ...shelf.visibleAlbums,
+      ...shelf.hiddenAlbums,
+      ...(shelf.singles ?? [])
+    ]
+    const missing: Album[] = []
+    const normalizeAlbumTrack = (t: Track, album: Album): Track => ({
+      ...t,
+      albumId: t.albumId || album.id,
+      albumTitle:
+        t.albumTitle && t.albumTitle !== 'Unknown album' && t.albumTitle !== 'Yandex Music'
+          ? t.albumTitle
+          : album.title,
+      artist: t.artist || album.artist,
+      coverUrl: t.coverUrl || album.coverUrl,
+      year: t.year ?? album.year,
+      genre: t.genre ?? album.genre
+    })
+    for (const album of albums) {
+      if (album.tracks && album.tracks.length > 0) {
+        for (const t of album.tracks) {
+          const k = `${t.source}::${t.id}`
+          if (seen.has(k)) continue
+          seen.add(k)
+          out.push(normalizeAlbumTrack(t, album))
+        }
+      } else if (album.id && (album.trackCount ?? 0) > 0) {
+        missing.push(album)
+      }
+    }
+    // Providers whose shelf does not hydrate track lists: fill from cached album details in bounded batches.
+    const MAX_DETAIL_ALBUMS = 80
+    for (let i = 0; i < Math.min(missing.length, MAX_DETAIL_ALBUMS); i += 6) {
+      const chunk = missing.slice(i, i + 6)
+      const details = await Promise.all(
+        chunk.map(async (album) => {
+          try {
+            const cached = db.getJsonCache<Album>(`all-tracks-album:v1:${source}:${album.id}`)
+            if (cached?.value?.tracks?.length && Date.now() - cached.updatedAt < 12 * 60 * 60 * 1000) {
+              return cached.value
+            }
+            const detail = await registry.get(source).getAlbumDetail(album.id, album)
+            if (detail?.tracks?.length) {
+              db.setJsonCache(`all-tracks-album:v1:${source}:${album.id}`, detail)
+            }
+            return detail
+          } catch {
+            return null
+          }
+        })
+      )
+      for (const detail of details) {
+        if (!detail) continue
+        for (const t of detail.tracks ?? []) {
+          const k = `${t.source}::${t.id}`
+          if (seen.has(k)) continue
+          seen.add(k)
+          out.push(normalizeAlbumTrack(t, detail))
+        }
+      }
+    }
+    return out
+  }
+
+  const collectPlaylistTracks = async (source: MusicSource): Promise<Track[]> => {
+    if (source === 'local') {
+      const local = await registry.get('local').getPlaylists().catch(() => [])
+      const tracks: Track[] = []
+      for (const pl of local) {
+        if (pl.tracks?.length) tracks.push(...pl.tracks)
+      }
+      return tracks
+    }
+    const playlists = await readProviderPlaylists(source).catch(() => [])
+    const out: Track[] = []
+    const queue = [...playlists]
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const pl = queue.shift()!
+        if (!pl?.id || pl.isVinylPlaylist) continue
+        const cacheKey = playlistTracksCacheKey(source, pl.id)
+        const cached = db.getJsonCache<Track[]>(cacheKey)
+        if (cached?.value && Date.now() - cached.updatedAt < 30 * 60 * 1000) {
+          out.push(...cached.value)
+          continue
+        }
+        try {
+          const tracks = await registry.get(source).getPlaylistTracks(pl.id)
+          if (Array.isArray(tracks) && tracks.length > 0) {
+            if (pl.trackCount === 0 || tracks.length >= Math.min(pl.trackCount, 1)) {
+              db.setJsonCache(cacheKey, tracks)
+            }
+            out.push(...tracks)
+          }
+        } catch {
+          if (cached?.value) out.push(...cached.value)
+        }
+      }
+    })
+    await Promise.all(workers)
+    return out
+  }
+
+  const buildProviderTracksForSource = async (
+    source: MusicSource,
+    connected: MusicSource[]
+  ): Promise<Track[]> => {
+    if (getDisabledSources().has(source)) return []
+    if (source === 'local') {
+      return db.getAllLocalTracks()
+    }
+    if (!connected.includes(source)) return []
+    const { shelf } = await getProviderShelfWithCache(source, false)
+    const shelfTracks = await collectShelfTracks(source, shelf)
+    const playlistTracks = await collectPlaylistTracks(source)
+    return [...shelfTracks, ...playlistTracks]
+  }
+
+  const rebuildAllTracks = async (source: LibrarySource): Promise<Track[]> => {
+    const existing = allTracksInFlight.get(source)
+    if (existing) return existing
+    const task = (async () => {
+      const connected = await getConnectedSources()
+      const targetSources: MusicSource[] =
+        source === 'all' ? connected : connected.includes(source) ? [source] : []
+      const providerGroups = await Promise.all(
+        targetSources.map(async (src) => ({
+          source: src,
+          tracks: await buildProviderTracksForSource(src, connected).catch(() => [] as Track[])
+        }))
+      )
+      const extraBySource = new Map<MusicSource, Track[]>()
+      const pushExtra = (track: Track) => {
+        if (!track || !track.id || !track.source) return
+        if (source !== 'all' && track.source !== source) return
+        const list = extraBySource.get(track.source) ?? []
+        list.push(track)
+        extraBySource.set(track.source, list)
+      }
+      // Vinyl-owned playlists (including Favorites) are part of the known library.
+      try {
+        for (const pl of db.listVinylPlaylists()) {
+          for (const t of db.getVinylPlaylistTracks(pl.id)) pushExtra(t)
+        }
+      } catch {
+        // ignore
+      }
+      for (const album of db.listSavedAlbums()) {
+        for (const t of album.tracks ?? []) pushExtra(t)
+      }
+      for (const t of db.listWallTracks()) pushExtra(t)
+
+      const allGroups = [
+        ...providerGroups,
+        ...Array.from(extraBySource.entries()).map(([src, tracks]) => ({
+          source: src,
+          tracks
+        }))
+      ].filter((g) => g.tracks.length > 0)
+      let tracks = mergeTracks(allGroups)
+      // Keep only tracks for the requested concrete source.
+      if (source !== 'all') {
+        tracks = tracks.filter((t) => t.source === source)
+      }
+      tracks.sort((a, b) => {
+        const byArtist = a.artist.localeCompare(b.artist, 'ru', { sensitivity: 'base' })
+        if (byArtist !== 0) return byArtist
+        const byTitle = a.title.localeCompare(b.title, 'ru', { sensitivity: 'base' })
+        if (byTitle !== 0) return byTitle
+        return `${a.source}:${a.id}`.localeCompare(`${b.source}:${b.id}`)
+      })
+      allTracksMem.set(source, { at: Date.now(), tracks })
+      db.setJsonCache(allTracksCacheKey(source), { at: Date.now(), tracks })
+      return tracks
+    })().finally(() => {
+      allTracksInFlight.delete(source)
+    })
+    allTracksInFlight.set(source, task)
+    return task
+  }
+
+  const scheduleAllTracksRefresh = (source: LibrarySource): void => {
+    if (allTracksInFlight.has(source)) return
+    void rebuildAllTracks(source)
+      .then(() => {
+        windowManager.emitAllTracksUpdated(source)
+      })
+      .catch(() => {
+        // keep serving the cached list when a background rebuild fails
+      })
+  }
+
+  ipcMain.handle(
+    'library:getAllTracks',
+    async (_e, source: LibrarySource, force = false): Promise<Track[]> => {
+      const mem = allTracksMem.get(source)
+      if (mem && !force) {
+        if (Date.now() - mem.at > ALL_TRACKS_FRESH_MS) scheduleAllTracksRefresh(source)
+        return mem.tracks
+      }
+      const cached = db.getJsonCache<{ at: number; tracks: Track[] }>(
+        allTracksCacheKey(source)
+      )
+      if (!force && Array.isArray(cached?.value?.tracks)) {
+        const at = Number(cached.value.at ?? cached.updatedAt ?? 0)
+        allTracksMem.set(source, { at, tracks: cached.value.tracks })
+        if (Date.now() - at > ALL_TRACKS_FRESH_MS) scheduleAllTracksRefresh(source)
+        return cached.value.tracks
+      }
+      try {
+        return await rebuildAllTracks(source)
+      } catch {
+        return cached?.value?.tracks ?? []
+      }
+    }
+  )
+
+  ipcMain.handle('library:listWallTracks', () => db.listWallTracks())
+  ipcMain.handle('library:addWallTrack', (_e, track: Track) => {
+    const added = db.addWallTrack(track)
+    return { ok: true, added }
+  })
+  ipcMain.handle('library:removeWallTrack', (_e, source: MusicSource, trackId: string) => {
+    db.removeWallTrack(source, trackId)
+    return { ok: true }
   })
 
-  ipcMain.handle('library:getPlaylists', async (_e, source: LibrarySource) => {
+  ipcMain.handle('library:getPlaylists', async (_e, source: LibrarySource, force = false) => {
     const hiddenKeys = getHiddenKeys()
     const disabled = getDisabledSources()
     const native = db.listVinylPlaylists()
@@ -449,7 +759,7 @@ export function registerIpcHandlers(deps: {
               return []
             }
           }
-          return readProviderPlaylists(src)
+          return readProviderPlaylists(src, Boolean(force))
         })
       )
       return filterHiddenPlaylists(mergePlaylists([native, ...providerLists]), hiddenKeys)
@@ -465,7 +775,7 @@ export function registerIpcHandlers(deps: {
         providerLists = []
       }
     } else {
-      providerLists = await readProviderPlaylists(source)
+      providerLists = await readProviderPlaylists(source, Boolean(force))
     }
     return filterHiddenPlaylists(mergePlaylists([native, providerLists]), hiddenKeys)
   })

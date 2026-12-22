@@ -148,10 +148,17 @@ const vinylAPI = {
     ipcRenderer.invoke('library:hidePlaylist', playlist),
   restoreHiddenItem: (key: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('library:restoreHiddenItem', key),
-  getAlbumShelf: (source: LibrarySource): Promise<AlbumShelfResult> =>
-    ipcRenderer.invoke('library:getAlbumShelf', source),
-  getPlaylists: (source: LibrarySource): Promise<Playlist[]> =>
-    ipcRenderer.invoke('library:getPlaylists', source),
+  getAlbumShelf: (source: LibrarySource, force?: boolean): Promise<AlbumShelfResult> =>
+    ipcRenderer.invoke('library:getAlbumShelf', source, Boolean(force)),
+  getAllTracks: (source: LibrarySource, force?: boolean): Promise<Track[]> =>
+    ipcRenderer.invoke('library:getAllTracks', source, Boolean(force)),
+  listWallTracks: (): Promise<Track[]> => ipcRenderer.invoke('library:listWallTracks'),
+  addWallTrack: (track: Track): Promise<{ ok: boolean; added: boolean }> =>
+    ipcRenderer.invoke('library:addWallTrack', track),
+  removeWallTrack: (source: MusicSource, trackId: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('library:removeWallTrack', source, trackId),
+  getPlaylists: (source: LibrarySource, force?: boolean): Promise<Playlist[]> =>
+    ipcRenderer.invoke('library:getPlaylists', source, Boolean(force)),
   getExploreFeed: (source: LibrarySource, refreshSeed?: number): Promise<ExploreFeed> =>
     ipcRenderer.invoke('library:getExploreFeed', source, refreshSeed),
   getGuessYouLikeBatch: (source: LibrarySource, excludeSongIds: string[]): Promise<Track[]> =>
@@ -411,6 +418,32 @@ const vinylAPI = {
     ipcRenderer.on('library:changed', handler)
     return () => {
       ipcRenderer.removeListener('library:changed', handler)
+    }
+  },
+  onShelfUpdated: (
+    cb: (payload: { source: LibrarySource; shelf: AlbumShelfResult }) => void
+  ) => {
+    const handler = (
+      _e: unknown,
+      payload: { source: LibrarySource; shelf: AlbumShelfResult }
+    ) => cb(payload)
+    ipcRenderer.on('library:shelfUpdated', handler)
+    return () => {
+      ipcRenderer.removeListener('library:shelfUpdated', handler)
+    }
+  },
+  onAllTracksUpdated: (cb: (source: LibrarySource) => void) => {
+    const handler = (_e: unknown, src: LibrarySource) => cb(src)
+    ipcRenderer.on('library:allTracksUpdated', handler)
+    return () => {
+      ipcRenderer.removeListener('library:allTracksUpdated', handler)
+    }
+  },
+  onNavigate: (cb: (dir: 'back' | 'forward') => void) => {
+    const handler = (_e: unknown, dir: 'back' | 'forward') => cb(dir)
+    ipcRenderer.on('app:navigate', handler)
+    return () => {
+      ipcRenderer.removeListener('app:navigate', handler)
     }
   },
   onPlayerSnapshot: (cb: (snap: PlayerSnapshot) => void) => {

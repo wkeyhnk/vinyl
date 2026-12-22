@@ -69,7 +69,13 @@ function mapTrack(raw: any): Track {
     trackNo: raw?.trackPosition ? Number(raw.trackPosition.index ?? raw.trackPosition) : undefined,
     year: album?.year ? Number(album.year) : undefined,
     genre: Array.isArray(album?.genre) ? String(album.genre[0] ?? '') : undefined,
-    coverUrl: coverUrl(raw?.coverUri ?? raw?.ogImage ?? album?.coverUri),
+    coverUrl: coverUrl(
+      raw?.coverUri ??
+        raw?.ogImage ??
+        album?.coverUri ??
+        raw?.artists?.[0]?.cover?.uri ??
+        raw?.artists?.[0]?.cutoutCover?.uri
+    ),
     extra: {
       yandexId: String(raw?.id ?? raw?.realId ?? ''),
       coverUri: String(album?.coverUri ?? raw?.coverUri ?? ''),
@@ -761,14 +767,42 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     const cached = this.ctx.db.getJsonCache<Album>(cacheKey)
     const fresh = cached && Date.now() - cached.updatedAt < 12 * 60 * 60 * 1000
     if (fresh && cached.value.tracks && cached.value.tracks.length > 0) {
-      return { ...cached.value, tracklistComplete: true }
+      const cv = cached.value
+      return {
+        ...cv,
+        tracklistComplete: true,
+        tracks: (cv.tracks ?? []).map((t) => ({
+          ...t,
+          albumId: t.albumId || cv.id,
+          albumTitle: t.albumTitle && t.albumTitle !== 'Yandex Music' ? t.albumTitle : cv.title,
+          artist:
+            t.artist && t.artist !== 'Неизвестный исполнитель' ? t.artist : cv.artist,
+          coverUrl: t.coverUrl || cv.coverUrl,
+          year: t.year ?? cv.year,
+          genre: t.genre ?? cv.genre
+        }))
+      }
     }
     const res = await this.api(`/albums/${encodeURIComponent(albumId)}/with-tracks`)
     const raw = res?.result
     if (!raw?.id) return cached?.value ?? hintAlbum ?? null
     const volumes = Array.isArray(raw.volumes) ? raw.volumes.flat() : []
-    const tracks: Track[] = volumes.filter((t: any) => t?.id).map(mapTrack)
     const album = mapAlbum(raw)
+    const tracks: Track[] = volumes
+      .filter((t: any) => t?.id)
+      .map((t: any) => {
+        const mapped = mapTrack(t)
+        return {
+          ...mapped,
+          albumId: mapped.albumId && !mapped.albumId.startsWith('ya-album-') ? mapped.albumId : album.id,
+          albumTitle:
+            mapped.albumTitle && mapped.albumTitle !== 'Yandex Music' ? mapped.albumTitle : album.title,
+          artist: mapped.artist && mapped.artist !== 'Неизвестный исполнитель' ? mapped.artist : album.artist,
+          coverUrl: mapped.coverUrl || album.coverUrl,
+          year: mapped.year ?? album.year,
+          genre: mapped.genre ?? album.genre
+        }
+      })
     const full: Album = {
       ...album,
       trackCount: tracks.length || album.trackCount,
@@ -791,6 +825,45 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     for (const item of Array.isArray(rawTracks) ? rawTracks : []) {
       const t = item?.track ?? item
       if (t?.id) tracks.push(mapTrack(t))
+    }
+    // Playlist payloads sometimes omit album metadata/cover art on individual tracks.
+    // Enrich only those rows through the batch /tracks endpoint.
+    const missing = tracks.filter((t) => !t.coverUrl || t.albumTitle === 'Yandex Music')
+    if (missing.length > 0) {
+      const byId = new Map<string, Track>()
+      const ids = Array.from(new Set(missing.map((t) => String(t.extra?.yandexId || t.id)).filter(Boolean)))
+      for (let i = 0; i < ids.length; i += 100) {
+        const res = await this.apiTimed(
+          '/tracks',
+          { 'track-ids': ids.slice(i, i + 100).join(',') },
+          8000
+        ).catch(() => null)
+        const list = Array.isArray(res?.result) ? res.result : []
+        for (const raw of list) {
+          if (!raw?.id && !raw?.realId) continue
+          const mapped = mapTrack(raw)
+          byId.set(String(raw.id ?? ''), mapped)
+          byId.set(String(raw.realId ?? ''), mapped)
+          byId.set(mapped.id, mapped)
+        }
+      }
+      if (byId.size > 0) {
+        return tracks.map((t) => {
+          if (t.coverUrl && t.albumTitle !== 'Yandex Music') return t
+          const full = byId.get(String(t.extra?.yandexId || t.id)) ?? byId.get(t.id)
+          if (!full) return t
+          return {
+            ...full,
+            id: t.id,
+            liked: t.liked ?? full.liked,
+            coverUrl: t.coverUrl || full.coverUrl,
+            albumId: full.albumId,
+            albumTitle: full.albumTitle,
+            artist: full.artist,
+            duration: t.duration || full.duration
+          }
+        })
+      }
     }
     return tracks
   }

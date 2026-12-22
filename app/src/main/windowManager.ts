@@ -22,6 +22,8 @@ import {
   type AppSettings,
   type DesktopLyricsSettings,
   type DesktopLyricsSnapshot,
+  type AlbumShelfResult,
+  type LibrarySource,
   type LyricLine,
   type MusicSource,
   type PlayerSnapshot,
@@ -252,6 +254,15 @@ export class WindowManager {
 
     this.mainWindow = win
     hardenAppWindow(win)
+
+    // Hardware mouse side buttons on Windows arrive as app-command events instead of DOM buttons.
+    win.on('app-command', (_event, command) => {
+      if (command === 'browser-backward') {
+        win.webContents.send('app:navigate', 'back')
+      } else if (command === 'browser-forward') {
+        win.webContents.send('app:navigate', 'forward')
+      }
+    })
 
     win.once('ready-to-show', () => {
       win.show()
@@ -648,6 +659,14 @@ export class WindowManager {
 
   emitLibraryChanged(source: MusicSource): void {
     this.mainWindow?.webContents.send('library:changed', source)
+  }
+
+  emitShelfUpdated(source: LibrarySource, shelf: AlbumShelfResult): void {
+    this.mainWindow?.webContents.send('library:shelfUpdated', { source, shelf })
+  }
+
+  emitAllTracksUpdated(source: LibrarySource): void {
+    this.mainWindow?.webContents.send('library:allTracksUpdated', source)
   }
 
   applySettings(settings: AppSettings): void {

@@ -120,7 +120,9 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type GlassColorMode = 'clear' | 'ambient' | 'tinted'
 export type CollageDriftDirection = 'horizontal' | 'vertical'
 
-export type ShelfTab = 'albums' | 'singles' | 'playlists' | 'colorwheel' | 'explore'
+export type ShelfTab = 'albums' | 'singles' | 'playlists' | 'tracks' | 'colorwheel' | 'explore'
+
+export type CollageMode = 'albums' | 'tracks'
 
 export type TrackNoteColor = 'parchment' | 'amber' | 'sky' | 'rose'
 

@@ -242,4 +242,41 @@ describe('VinylDatabase (sql.js)', () => {
     expect(reopened.getSavedAlbum('soundcloud', '123')?.isSingle).toBe(true)
     reopened.close()
   })
+
+  it('persists manually pinned tracks for the experimental track wall', async () => {
+    const dbPath = makeTempDbPath()
+    const db = new VinylDatabase(dbPath)
+    await db.init()
+    const first = {
+      id: 'wall-1',
+      source: 'yandex' as const,
+      title: 'Miyagi',
+      artist: '3YN',
+      albumId: 'wall-album-1',
+      albumTitle: 'Single',
+      duration: 180
+    }
+    const second = {
+      id: 'wall-2',
+      source: 'soundcloud' as const,
+      title: 'Walkin',
+      artist: 'DENZELCURRYPH',
+      albumId: 'sc-user-1',
+      albumTitle: 'SoundCloud',
+      duration: 200
+    }
+    expect(db.addWallTrack(first)).toBe(true)
+    expect(db.addWallTrack(first)).toBe(false)
+    expect(db.addWallTrack(second)).toBe(true)
+    db.flushSync()
+    db.close()
+
+    const db2 = new VinylDatabase(dbPath)
+    await db2.init()
+    expect(db2.listWallTracks().map((t) => t.title)).toEqual(['Miyagi', 'Walkin'])
+    db2.removeWallTrack('yandex', 'wall-1')
+    expect(db2.listWallTracks().map((t) => t.id)).toEqual(['wall-2'])
+    db2.flushSync()
+    db2.close()
+  })
 })

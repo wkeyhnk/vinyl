@@ -1007,7 +1007,7 @@ export const AuthModal: React.FC = () => {
                         onClick={() => void handleWebLogin('vk')}
                       >
                         {busy === 'vk' ? <Loader2 size={14} className="dock-mini-cover spinning" /> : <LogIn size={14} />}
-                        <span>{__t("Sign in with VK")}</span>
+                        <span>{__t("Sign in with VK by QR")}</span>
                       </button>
                     </div>
                   </>

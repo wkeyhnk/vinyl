@@ -6,6 +6,7 @@ import {
   Dices,
   Disc3,
   Heart,
+  LayoutGrid,
   ListPlus,
   Loader2,
   Music2,
@@ -34,6 +35,7 @@ import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { CoverArt } from './CoverArt'
+import { TrackWallView } from './TrackWallView'
 import {
   buildKaraokeTokens,
   renderKaraokeLine,
@@ -1212,7 +1214,7 @@ const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
   )
 }
 
-export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
+const AlbumCollageExperience: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const currentTrack = useAppStore((s) => s.currentTrack)
@@ -2454,5 +2456,42 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
         </button>
       </div>
     </section>
+  )
+}
+
+
+export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible = true }) => {
+  const collageMode = useAppStore((s) => s.collageMode)
+  const setCollageMode = useAppStore((s) => s.setCollageMode)
+  return (
+    <div className="collage-mode-root">
+      {collageMode === 'tracks' ? (
+        <TrackWallView isVisible={isVisible} />
+      ) : (
+        <AlbumCollageExperience isVisible={isVisible} />
+      )}
+      <div className="wall-mode-switch" role="tablist" aria-label={__t("Wall mode")}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={collageMode === 'albums'}
+          className={`wall-mode-btn ${collageMode === 'albums' ? 'is-active' : ''}`}
+          onClick={() => setCollageMode('albums')}
+        >
+          <Disc3 size={13} />
+          <span>{__t("Albums")}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={collageMode === 'tracks'}
+          className={`wall-mode-btn ${collageMode === 'tracks' ? 'is-active' : ''}`}
+          onClick={() => setCollageMode('tracks')}
+        >
+          <LayoutGrid size={13} />
+          <span>{__t("Tracks")}</span>
+        </button>
+      </div>
+    </div>
   )
 }

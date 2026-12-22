@@ -231,6 +231,14 @@ export class VinylDatabase {
         added_at INTEGER NOT NULL,
         PRIMARY KEY (source, album_id)
       );
+
+      CREATE TABLE IF NOT EXISTS wall_tracks (
+        source TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        track_json TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (source, track_id)
+      );
     `)
     // Lightweight forward-only column migrations for existing profiles.
     const playlistColumns = new Set<string>()
@@ -1128,6 +1136,51 @@ export class VinylDatabase {
 
   removeSavedAlbum(source: MusicSource, albumId: string): void {
     this.db.run('DELETE FROM saved_albums WHERE source = ? AND album_id = ?', [source, albumId])
+    this.persistNow()
+  }
+
+  // ---- Experimental track wall pins ----
+
+  listWallTracks(): Track[] {
+    const stmt = this.db.prepare('SELECT track_json FROM wall_tracks ORDER BY added_at ASC')
+    const out: Track[] = []
+    while (stmt.step()) {
+      try {
+        const parsed = JSON.parse(String(stmt.getAsObject().track_json)) as Track
+        if (parsed && parsed.id && parsed.source) out.push(parsed)
+      } catch {
+        // ignore corrupted row
+      }
+    }
+    stmt.free()
+    return out
+  }
+
+  addWallTrack(track: Track): boolean {
+    if (!track || !track.id || !track.source) return false
+    const exists = this.db.prepare(
+      'SELECT added_at FROM wall_tracks WHERE source = ? AND track_id = ? LIMIT 1'
+    )
+    exists.bind([track.source, track.id])
+    let addedAt = Date.now()
+    let isNew = true
+    if (exists.step()) {
+      isNew = false
+      addedAt = Number(exists.getAsObject().added_at ?? addedAt)
+    }
+    exists.free()
+    this.db.run(
+      `INSERT INTO wall_tracks (source, track_id, track_json, added_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(source, track_id) DO UPDATE SET track_json = excluded.track_json`,
+      [track.source, track.id, JSON.stringify(track), addedAt]
+    )
+    this.persistNow()
+    return isNew
+  }
+
+  removeWallTrack(source: MusicSource, trackId: string): void {
+    this.db.run('DELETE FROM wall_tracks WHERE source = ? AND track_id = ?', [source, trackId])
     this.persistNow()
   }
 

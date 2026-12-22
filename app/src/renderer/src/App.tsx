@@ -1,6 +1,6 @@
 import { t as __t } from './i18n'
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, LayoutGrid, Library } from 'lucide-react'
+import { ChevronLeft, ChevronRight, LayoutGrid, Library } from 'lucide-react'
 import { AddToPlaylistModal } from './components/AddToPlaylistModal'
 import { PlaylistTracksPickerModal } from './components/PlaylistTracksPickerModal'
 import { AlbumDetail } from './components/AlbumDetail'
@@ -116,6 +116,8 @@ export const App: React.FC = () => {
   const openSearchView = useAppStore((s) => s.openSearchView)
   const openCollageView = useAppStore((s) => s.openCollageView)
   const goBack = useAppStore((s) => s.goBack)
+  const goForward = useAppStore((s) => s.goForward)
+  const canGoForward = useAppStore((s) => s.canGoForward)
   const goToShelf = useAppStore((s) => s.goToShelf)
   const closeSourceHub = useAppStore((s) => s.closeSourceHub)
   const closePlaylistPicker = useAppStore((s) => s.closePlaylistPicker)
@@ -155,6 +157,34 @@ export const App: React.FC = () => {
     }, 2200)
     return () => window.clearTimeout(timer)
   }, [explicitlyHidden])
+
+  // Browser-like side mouse buttons (M4 back, M5 forward). Windows also reports
+  // them through Electron's app-command channel; debounce keeps a single action.
+  const lastNavInputAtRef = useRef(0)
+  useEffect(() => {
+    const runNav = (dir: 'back' | 'forward') => {
+      const now = Date.now()
+      if (now - lastNavInputAtRef.current < 220) return
+      lastNavInputAtRef.current = now
+      const state = useAppStore.getState()
+      if (dir === 'back') state.goBack()
+      else void state.goForward()
+    }
+    const onMouseUp = (e: MouseEvent) => {
+      let dir: 'back' | 'forward' | null = null
+      if (e.button === 3 || e.button === 8) dir = 'back'
+      else if (e.button === 4 || e.button === 9) dir = 'forward'
+      if (!dir) return
+      e.preventDefault()
+      runNav(dir)
+    }
+    window.addEventListener('mouseup', onMouseUp)
+    const unsubscribeNavigate = window.vinylAPI?.onNavigate?.(runNav)
+    return () => {
+      window.removeEventListener('mouseup', onMouseUp)
+      if (typeof unsubscribeNavigate === 'function') unsubscribeNavigate()
+    }
+  }, [])
 
   const hibernated = explicitlyHidden && deepBackground
 
@@ -603,25 +633,38 @@ export const App: React.FC = () => {
         </main>
       )}
 
-      {/* Floating Circular Frosted-Glass Back & Collage Shortcut Buttons (top-left of canvas) */}
-      {!hibernated && activeView !== 'shelf' && (
+      {/* Floating Circular Frosted-Glass Back / Forward & Collage Shortcut Buttons (top-left of canvas) */}
+      {!hibernated && (activeView !== 'shelf' || canGoForward) && (
         <div
           className={`floating-top-left-cluster ${activeView === 'player' && zenHidden ? 'zen-hidden' : ''}`}
         >
-          <button
-            className="floating-back-btn"
-            onClick={goBack}
-            title={__t("Return (Esc)")}
-            aria-label={__t("Back")}
-          >
-            <ChevronLeft size={21} strokeWidth={2} />
-          </button>
+          {activeView !== 'shelf' && (
+            <button
+              className="floating-back-btn"
+              onClick={goBack}
+              title={__t("Return (Esc)")}
+              aria-label={__t("Back")}
+            >
+              <ChevronLeft size={21} strokeWidth={2} />
+            </button>
+          )}
+
+          {canGoForward && (
+            <button
+              className="floating-back-btn floating-forward-btn"
+              onClick={() => void goForward()}
+              title={__t("Forward")}
+              aria-label={__t("Forward")}
+            >
+              <ChevronRight size={21} strokeWidth={2} />
+            </button>
+          )}
 
           {activeView === 'player' && (
             <>
               <button
                 className="floating-back-btn"
-                onClick={openCollageView}
+                onClick={() => openCollageView()}
                 title={__t("Return to album wall")}
                 aria-label={__t("Return to album wall")}
               >
