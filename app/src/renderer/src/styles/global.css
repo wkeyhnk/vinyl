@@ -16360,3 +16360,263 @@ button {
     width: 148px;
   }
 }
+
+/* ========================================================================
+   TRACK WALL v2 — shared bento mosaic engine + track styling
+   ======================================================================== */
+.track-wall-scene-v2 {
+  background: #07080b;
+}
+
+.track-wall-scene-v2 .collage-tile.track-tile .collage-tile-inner {
+  border-color: hsla(var(--track-hue, 220), 72%, 72%, 0.24);
+  background:
+    linear-gradient(150deg, hsla(var(--track-hue, 220), 58%, 36%, 0.9), #14171e 70%);
+}
+
+.track-tile-color {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      150deg,
+      hsla(var(--track-hue, 220), 82%, 60%, 0.46) 0%,
+      hsla(var(--track-hue, 220), 70%, 40%, 0.16) 46%,
+      hsla(calc(var(--track-hue, 220) + 48), 78%, 48%, 0.34) 100%
+    );
+  opacity: 0.72;
+}
+
+.track-wall-scene-v2 .collage-tile.track-tile .collage-tile-meta {
+  z-index: 3;
+}
+
+.track-tile-current-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 5;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  background: rgba(10, 13, 20, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+.track-tile-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: rgba(4, 6, 11, 0.74);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.collage-tile.track-tile.is-track-dim .track-tile-veil {
+  opacity: 1;
+}
+
+.collage-tile.track-tile.is-track-current .collage-tile-inner {
+  border-color: rgba(255, 255, 255, 0.64);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 14px 34px rgba(0, 0, 0, 0.55);
+}
+
+.collage-tile.track-tile.is-selected .collage-tile-inner {
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.collage-tile.track-tile.is-track-match {
+  z-index: 9;
+}
+
+.collage-tile.track-tile.is-track-match .collage-tile-inner {
+  border-color: hsla(var(--track-hue, 220), 92%, 80%, 0.9);
+  box-shadow:
+    0 22px 46px rgba(0, 0, 0, 0.56),
+    0 0 0 1px hsla(var(--track-hue, 220), 92%, 84%, 0.45),
+    0 0 28px hsla(var(--track-hue, 220), 92%, 64%, 0.5);
+}
+
+.track-wall-scene-v2 .collage-tile.track-tile.is-track-match .collage-tile-inner,
+.track-wall-scene-v2 .collage-tile.track-tile.is-track-match:hover .collage-tile-inner {
+  transform: translateY(-6px) scale(1.035);
+}
+
+.track-wall-scene-v2 .collage-tile.track-tile.is-track-match .collage-tile-title {
+  color: #ffffff;
+}
+
+/* Floating / embedded track hero card */
+.track-hero-tile .collage-spotlight-top {
+  pointer-events: none;
+}
+
+.track-hero-tile .collage-spotlight-top-btns {
+  pointer-events: auto;
+}
+
+.track-hero-lyrics {
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-align: center;
+  padding: 0 8px;
+}
+
+.track-hero-lyric {
+  font-size: clamp(19px, 2.55vh, 28px);
+  font-weight: 800;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.66);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+  transition: color 420ms ease;
+}
+
+.track-hero-lyric.is-active {
+  color: #ffffff;
+}
+
+.track-hero-lyric.is-preview {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.track-hero-trans {
+  font-size: clamp(12px, 1.5vh, 15px);
+  font-weight: 500;
+  line-height: 1.35;
+  color: rgba(255, 255, 255, 0.84);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.55);
+}
+
+.track-hero-next {
+  margin-top: 4px;
+  font-size: clamp(14px, 1.85vh, 19px);
+  font-weight: 650;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.5);
+  max-width: 92%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* Top-right toolbar + search dropdown */
+.track-wall-toolbar .collage-search-pill {
+  width: 228px;
+}
+
+.track-wall-toolbar .collage-search-pill.focused {
+  width: 286px;
+}
+
+.track-wall-search-dropdown {
+  width: 390px;
+  max-width: calc(100vw - 56px);
+  max-height: min(430px, calc(100vh - 160px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.track-wall-search-item {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.track-wall-search-dropdown .collage-search-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.track-wall-search-dropdown .collage-search-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.track-wall-search-dropdown .collage-search-title,
+.track-wall-search-dropdown .collage-search-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track-wall-added-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.track-wall-scene-v2 .collage-search-dropdown .track-wall-add-btn,
+.track-wall-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.track-wall-add-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.track-wall-add-btn.is-on {
+  color: #b8ffd8;
+  background: rgba(126, 243, 178, 0.18);
+  border-color: rgba(126, 243, 178, 0.38);
+}
+
+.track-wall-scene-v2 .collage-mini-np {
+  cursor: pointer;
+}
+
+@media (max-width: 1150px) {
+  .track-wall-toolbar .collage-search-pill {
+    width: 170px;
+  }
+  .track-wall-toolbar .collage-search-pill.focused {
+    width: 220px;
+  }
+  .track-wall-toolbar .collage-random-btn span {
+    display: none;
+  }
+}
+
+.track-wall-scene-v2 .collage-infinite-viewport.has-floating-layer .collage-world-layer {
+  filter: brightness(0.84) saturate(1.02);
+}

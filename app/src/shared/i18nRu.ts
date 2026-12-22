@@ -1301,4 +1301,11 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Enter — play · Tab — next · Esc — clear": "Enter — слушать · Tab — следующий · Esc — сбросить",
  "Esc — clear": "Esc — сбросить",
  "Sign in with VK by QR": "Войти в VK по QR-коду",
+ "Find a track or album...": "Найти трек или альбом…",
+ "Pick a random track": "Случайный трек",
+ "Random track": "Случайный трек",
+ "Track wall": "Стена треков",
+ "Focus on the track wall": "Показать центр стены треков",
+ "Re-shuffle the wall": "Перемешать стену",
+ "Double-click the card or press play to start this track": "Дважды нажмите на карточку или нажмите кнопку воспроизведения, чтобы включить трек",
 }
