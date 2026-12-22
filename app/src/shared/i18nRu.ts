@@ -1192,4 +1192,9 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "YouTube Music connected": "YouTube Music подключён",
  "Вход не завершён: войдите в открывшемся браузере в YouTube Music и повторите попытку": "Вход не завершён: войдите в открывшемся браузере в YouTube Music и повторите попытку",
  "Не удалось открыть браузер для входа в YouTube Music": "Не удалось открыть браузер для входа в YouTube Music",
+ "Artists": "Исполнители",
+ "All connected sources": "Все подключённые источники",
+ "No related playlists found": "Связанные плейлисты не найдены",
+ "No related artists found": "Связанные исполнители не найдены",
+ "{0} albums": "{0} альбомов",
 }

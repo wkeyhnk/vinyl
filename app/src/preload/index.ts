@@ -184,6 +184,8 @@ const vinylAPI = {
     ipcRenderer.invoke('library:prefetchStream', track, quality),
   getLyrics: (track: Track, fastCacheOnly?: boolean): Promise<LyricResult> =>
     ipcRenderer.invoke('library:getLyrics', track, Boolean(fastCacheOnly)),
+  prefetchLyrics: (tracks: Track[]): Promise<boolean> =>
+    ipcRenderer.invoke('library:prefetchLyrics', tracks),
   recordPlay: (source: MusicSource, trackId: string): Promise<number> =>
     ipcRenderer.invoke('library:recordPlay', source, trackId),
   toggleLikeTrack: (

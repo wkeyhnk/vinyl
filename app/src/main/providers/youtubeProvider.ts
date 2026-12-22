@@ -449,6 +449,10 @@ export class YouTubeProvider implements OnlineMusicProvider {
     }
   }
 
+  async getLyricsPrefetchTracks(): Promise<Track[]> {
+    return this.libraryTracks()
+  }
+
   async getExploreFeed(): Promise<ExploreFeed> {
     return buildExploreFeed('youtube', await this.libraryTracks())
   }

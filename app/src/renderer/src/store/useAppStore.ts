@@ -1524,6 +1524,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       }))
+      try {
+        void window.vinylAPI?.prefetchLyrics?.([
+          ...feed.guessYouLike,
+          ...feed.daily30,
+          ...feed.similarTracks
+        ])
+      } catch {
+        // ignore
+      }
     } catch {
       set((s) => ({
         spaces: {
@@ -1559,6 +1568,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (fresh.length === 0) {
         set({ guessMoreLoading: false })
         return []
+      }
+      try {
+        void window.vinylAPI?.prefetchLyrics?.(fresh)
+      } catch {
+        // ignore
       }
       set((s) => {
         const sp = s.spaces[src]
@@ -2299,7 +2313,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({ searchLoading: true })
     try {
-      const res = await window.vinylAPI.search(get().activeSource, q)
+      // Search is always hybrid across every enabled connected source, regardless
+      // of which library tab is currently open.
+      const res = await window.vinylAPI.search('all', q)
       set({ searchResult: res, searchLoading: false })
     } catch {
       set({ searchLoading: false })
@@ -2567,6 +2583,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const attemptErrors: string[] = []
     let started = false
     let finalNotice: string | undefined
+    const previewFallback: Array<{
+      candidate: Track
+      resolution: Awaited<ReturnType<NonNullable<typeof window.vinylAPI>['resolveStream']>>
+    }> = []
 
     const tryLoad = async (candidate: Track, q: AudioQuality): Promise<boolean> => {
       if (!stillCurrent()) return false
@@ -2580,6 +2600,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!stillCurrent()) return false
       if (!resolution?.url) {
         attemptErrors.push(resolution?.notice || __t("The audio stream of this track is temporarily unavailable"))
+        return false
+      }
+      if (resolution.isPreviewOnly) {
+        // Keep the preview only as a last resort; try other availability sources
+        // first so a full SoundCloud/local stream wins over a Yandex preview.
+        if (previewFallback.length === 0) previewFallback.push({ candidate, resolution })
         return false
       }
       set({
@@ -2633,6 +2659,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
+    if (!stillCurrent()) return
+    if (!started && previewFallback.length > 0) {
+      const pf = previewFallback[0]
+      set({
+        actualQuality: pf.resolution.actualQuality,
+        streamNotice: pf.resolution.notice ?? null,
+        streamOffsetSec: pf.resolution.previewStartSec ?? 0,
+        playbackStatus: 'buffering',
+        playbackError: null,
+        isPlaying: false
+      })
+      try {
+        await audioEngine?.loadAndPlay(pf.candidate, pf.resolution.url, {
+          ...transitionOpts,
+          suppressPlayback: clipMode
+        })
+        if (!stillCurrent()) return
+        finalNotice = pf.resolution.notice
+        started = true
+      } catch (err) {
+        attemptErrors.push(cleanErrorMessage(err instanceof Error ? err.message : __t("Play failed")))
+      }
+    }
     if (!stillCurrent()) return
     if (!started) {
       const rawMsg = attemptErrors[attemptErrors.length - 1] ?? ''

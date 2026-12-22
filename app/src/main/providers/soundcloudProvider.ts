@@ -488,7 +488,29 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     return list.filter((p) => p?.id).map(mapPlaylist)
   }
 
-  async getAlbumDetail(albumId: string): Promise<Album | null> {
+  async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
+    if (albumId.startsWith('sc-playlist-')) {
+      const playlistId = albumId.slice('sc-playlist-'.length)
+      const tracks = await this.getPlaylistTracks(playlistId)
+      if (tracks.length === 0 && !hintAlbum) return null
+      return {
+        ...(hintAlbum ??
+          makeAlbum('soundcloud', {
+            id: albumId,
+            title: 'SoundCloud playlist',
+            artist: tracks[0]?.artist ?? 'SoundCloud',
+            coverUrl: tracks[0]?.coverUrl,
+            trackCount: tracks.length,
+            tracklistComplete: true,
+            extra: { soundcloudPlaylist: playlistId }
+          })),
+        id: albumId,
+        source: 'soundcloud',
+        trackCount: tracks.length || hintAlbum?.trackCount || 0,
+        tracklistComplete: true,
+        tracks
+      }
+    }
     if (albumId.startsWith('sc-user-')) {
       const uid = albumId.slice('sc-user-'.length)
       if (!uid || uid === 'unknown') return null
@@ -529,9 +551,10 @@ export class SoundCloudProvider implements OnlineMusicProvider {
   async search(keyword: string): Promise<SearchResult> {
     const q = keyword.trim()
     if (!q) return { source: 'soundcloud', keyword: '', tracks: [], albums: [], artists: [], playlists: [] }
-    const [tracksRes, playlistsRes] = await Promise.all([
+    const [tracksRes, playlistsRes, usersRes] = await Promise.all([
       this.api('/search/tracks', { q, limit: 30 }),
-      this.api('/search/playlists', { q, limit: 10 })
+      this.api('/search/playlists', { q, limit: 12 }),
+      this.api('/search/users', { q, limit: 6 })
     ])
     const tracks: Track[] = (Array.isArray(tracksRes?.collection) ? tracksRes.collection : [])
       .filter((t: any) => t?.id)
@@ -539,7 +562,16 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     const playlists: Playlist[] = (Array.isArray(playlistsRes?.collection) ? playlistsRes.collection : [])
       .filter((p: any) => p?.id)
       .map(mapPlaylist)
-    return { source: 'soundcloud', keyword: q, tracks, albums: [], artists: [], playlists }
+    const artists = (Array.isArray(usersRes?.collection) ? usersRes.collection : [])
+      .filter((u: any) => u?.id)
+      .map((u: any) => ({
+        id: String(u.id),
+        source: 'soundcloud' as const,
+        name: String(u.full_name || u.username || 'SoundCloud'),
+        avatarUrl: u.avatar_url ? String(u.avatar_url) : undefined,
+        trackCount: Number(u.track_count ?? 0) || undefined
+      }))
+    return { source: 'soundcloud', keyword: q, tracks, albums: [], artists, playlists }
   }
 
   async resolveStreamUrl(track: Track, requestedQuality: AudioQuality): Promise<StreamResolution> {
@@ -615,92 +647,121 @@ export class SoundCloudProvider implements OnlineMusicProvider {
     }
   }
 
+  async getLyricsPrefetchTracks(): Promise<Track[]> {
+    const profile = await this.authenticatedProfile()
+    if (!profile) return []
+    const tracks = await this.ownLibraryTracks(profile.userId).catch(() => [] as Track[])
+    const playlists = await this.getPlaylists().catch(() => [] as Playlist[])
+    const lists = await Promise.all(
+      playlists.slice(0, 16).map((playlist) =>
+        this.getPlaylistTracks(playlist.id).catch(() => [] as Track[])
+      )
+    )
+    for (const list of lists) if (list.length > 0) tracks.push(...list)
+    return tracks
+  }
+
   async getLyrics(track: Track): Promise<LyricResult> {
     return fetchLrclibLyrics(track)
   }
 
   async getArtistDetail(artistName: string, hintId?: string): Promise<ArtistDetail | null> {
-    let uid = hintId || ''
-    let name = artistName
-    let avatarUrl: string | undefined
-    const searchUser = async (): Promise<boolean> => {
+    const clean = artistName.trim()
+    if (!clean) return null
+    const qLower = clean.toLowerCase()
+    const qTokens = qLower.split(/\s+/).filter((w) => w.length > 2)
+
+    const [usersRes, srTracks, srPlaylists] = await Promise.all([
+      this.api('/search/users', { q: clean, limit: 5 }).catch(() => null),
+      this.api('/search/tracks', { q: clean, limit: 50 }).catch(() => null),
+      this.api('/search/playlists', { q: clean, limit: 30 }).catch(() => null)
+    ])
+    const users: any[] = Array.isArray(usersRes?.collection) ? usersRes.collection : []
+    const exactUser = users.find(
+      (u: any) =>
+        String(u?.username ?? '').toLowerCase() === qLower ||
+        String(u?.full_name ?? '').toLowerCase() === qLower
+    )
+    let user: any = exactUser ?? users[0] ?? null
+    let uid = String(hintId || user?.id || '')
+    if (uid && !user) {
+      user = await this.api(`/users/${encodeURIComponent(uid)}`).catch(() => null)
+    }
+    let ownTracks: Track[] = []
+    let userPlaylists: any[] = []
+    if (uid) {
       try {
-        const res = await this.api('/search/users', { q: artistName, limit: 5 })
-        const users = Array.isArray(res?.collection) ? res.collection : []
-        const exact = users.find(
-          (u: any) => String(u?.username ?? '').toLowerCase() === artistName.trim().toLowerCase()
-        )
-        const user = exact ?? users[0]
-        if (!user?.id) return false
-        uid = String(user.id)
-        name = String(user.username ?? artistName)
-        avatarUrl = String(user.avatar_url ?? '') || undefined
-        return true
+        const [uTracks, uPl] = await Promise.all([
+          this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 50 }).catch(() => null),
+          this.api(`/users/${encodeURIComponent(uid)}/playlists`, { limit: 50 }).catch(() => null)
+        ])
+        ownTracks = (Array.isArray(uTracks?.collection) ? uTracks.collection : [])
+          .filter((t: any) => t?.id)
+          .map(mapTrack)
+        userPlaylists = Array.isArray(uPl?.collection) ? uPl.collection : []
       } catch {
-        return false
-      }
-    }
-    if (!uid && !(await searchUser())) return null
-
-    let user: any = null
-    let tracksRes: any = null
-    try {
-      const [u, t] = await Promise.all([
-        this.api(`/users/${encodeURIComponent(uid)}`),
-        this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 20 })
-      ])
-      user = u
-      tracksRes = t
-    } catch {
-      // Stale hint id or a non-numeric permalink: retry by the visible artist name.
-      if (hintId) {
-        uid = ''
-        if (await searchUser()) {
-          try {
-            const [u, t] = await Promise.all([
-              this.api(`/users/${encodeURIComponent(uid)}`),
-              this.api(`/users/${encodeURIComponent(uid)}/tracks`, { limit: 20 })
-            ])
-            user = u
-            tracksRes = t
-          } catch {
-            // fall through to track search below
-          }
-        }
+        // ignore
       }
     }
 
-    if (user?.username) name = String(user.username)
-    if (user?.avatar_url) avatarUrl = String(user.avatar_url)
-    let hotTracks: Track[] = (Array.isArray(tracksRes?.collection) ? tracksRes.collection : [])
+    const matchesArtist = (value: string): boolean => {
+      const s = String(value || '').toLowerCase()
+      if (!s) return false
+      if (s.includes(qLower)) return true
+      return qTokens.length > 0 && qTokens.every((w) => s.includes(w))
+    }
+    // Keep community uploads and niche edits too: match either uploader or title/description.
+    const searchTracks: Track[] = (Array.isArray(srTracks?.collection) ? srTracks.collection : [])
       .filter((t: any) => t?.id)
       .map(mapTrack)
-
-    // If the SoundCloud user could not be loaded at all, fall back to matching tracks.
-    if (hotTracks.length === 0) {
-      try {
-        const sr = await this.search(artistName)
-        const q = artistName.trim().toLowerCase()
-        hotTracks = sr.tracks
-          .filter((t) => {
-            const artist = t.artist.toLowerCase()
-            return artist.includes(q) || q.includes(artist)
-          })
-          .slice(0, 24)
-      } catch {
-        // keep empty
-      }
+      .filter((t: Track) => matchesArtist(t.artist) || matchesArtist(t.title))
+    const seenTrackIds = new Set<string>()
+    const hotTracks: Track[] = []
+    for (const track of [...ownTracks, ...searchTracks]) {
+      if (seenTrackIds.has(track.id)) continue
+      seenTrackIds.add(track.id)
+      hotTracks.push(track)
+      if (hotTracks.length >= 80) break
     }
-    if (!user && hotTracks.length === 0) return null
 
+    const rawPlaylists: any[] = [...userPlaylists]
+    const searchPlaylists = Array.isArray(srPlaylists?.collection) ? srPlaylists.collection : []
+    for (const p of searchPlaylists) {
+      if (!p?.id) continue
+      const text = `${p?.title ?? ''} ${p?.user?.username ?? ''} ${p?.user?.full_name ?? ''} ${p?.description ?? ''}`
+      if (matchesArtist(text)) rawPlaylists.push(p)
+    }
+    const seenPlaylistIds = new Set<string>()
+    const albums: Album[] = []
+    for (const raw of rawPlaylists) {
+      if (!raw?.id) continue
+      const pid = String(raw.id)
+      if (seenPlaylistIds.has(pid)) continue
+      seenPlaylistIds.add(pid)
+      const p = mapPlaylist(raw)
+      albums.push(
+        makeAlbum('soundcloud', {
+          id: `sc-playlist-${p.id}`,
+          title: p.title,
+          artist: p.creator ?? 'SoundCloud',
+          coverUrl: p.coverUrl,
+          trackCount: p.trackCount,
+          tracklistComplete: true,
+          extra: { soundcloudPlaylist: p.id }
+        })
+      )
+      if (albums.length >= 30) break
+    }
+
+    if (!user && hotTracks.length === 0 && albums.length === 0) return null
     return {
-      id: uid || artistName,
+      id: uid || `soundcloud-${clean}`,
       source: 'soundcloud',
-      name,
-      avatarUrl,
+      name: String(user?.full_name || user?.username || clean),
+      avatarUrl: user?.avatar_url ? String(user.avatar_url) : hotTracks[0]?.coverUrl,
       bio: String(user?.description ?? ''),
       hotTracks,
-      albums: []
+      albums
     }
   }
 

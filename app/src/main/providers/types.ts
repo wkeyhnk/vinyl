@@ -60,6 +60,7 @@ export interface MusicProvider {
   getLyrics(track: Track): Promise<LyricResult>
   getExploreFeed?(refreshSeed?: number): Promise<ExploreFeed>
   getGuessYouLikeBatch?(excludeSongIds: string[]): Promise<Track[]>
+  getLyricsPrefetchTracks?(): Promise<Track[]>
   toggleLikeTrack?(track: Track, targetLiked: boolean): Promise<LikeSyncResult>
   toggleCollectAlbum?(album: Album, targetCollected: boolean): Promise<CollectAlbumResult>
   addTrackToPlaylist?(playlist: Playlist, track: Track): Promise<PlaylistMutationResult>

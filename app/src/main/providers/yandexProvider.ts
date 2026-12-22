@@ -819,48 +819,112 @@ export class YandexMusicProvider implements OnlineMusicProvider {
     }
   }
 
-  async getLyrics(track: Track): Promise<LyricResult> {
+  private async fetchYandexLyricsById(trackId: string): Promise<LyricResult> {
     const token = this.token()
-    const trackId = String(track.extra?.yandexId || track.id || '').trim()
-    if (token && trackId) {
-      try {
-        const timestamp = Math.floor(Date.now() / 1000)
-        const sign = createHmac('sha256', YANDEX_LYRICS_SIGN_KEY)
-          .update(`${trackId}${timestamp}`)
-          .digest('base64')
-        const qs = new URLSearchParams({
-          format: 'LRC',
-          timeStamp: String(timestamp),
-          sign
-        })
-        const res = await fetch(
-          `${API}/tracks/${encodeURIComponent(trackId)}/lyrics?${qs.toString()}`,
-          {
-            headers: {
-              'User-Agent': UA,
-              'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER,
-              Authorization: `OAuth ${token}`
-            }
-          }
-        ).catch(() => null)
-        if (res && res.ok) {
-          const info = (await res.json().catch(() => null)) as any
-          const downloadUrl = String(info?.result?.downloadUrl || info?.result?.download_url || '')
-          if (downloadUrl) {
-            const rawRes = await fetch(downloadUrl, { headers: { 'User-Agent': UA } }).catch(() => null)
-            const raw = rawRes && rawRes.ok ? await rawRes.text().catch(() => '') : ''
-            const isStub = /подключите подписку|подписк[ау] на\s*плюс|subscribe to\s*plus/i.test(raw)
-            if (raw && !isStub) {
-              const lines = parseLrc(raw)
-              if (lines.length > 0) return { lines, raw, source: 'online' }
-            }
+    const id = String(trackId || '').trim()
+    if (!token || !id) return { lines: [], source: 'none' }
+    try {
+      const timestamp = Math.floor(Date.now() / 1000)
+      const sign = createHmac('sha256', YANDEX_LYRICS_SIGN_KEY)
+        .update(`${id}${timestamp}`)
+        .digest('base64')
+      const qs = new URLSearchParams({
+        format: 'LRC',
+        timeStamp: String(timestamp),
+        sign
+      })
+      const res = await fetch(
+        `${API}/tracks/${encodeURIComponent(id)}/lyrics?${qs.toString()}`,
+        {
+          headers: {
+            'User-Agent': UA,
+            'X-Yandex-Music-Client': YANDEX_CLIENT_HEADER,
+            Authorization: `OAuth ${token}`
           }
         }
-      } catch {
-        // fall through to LRCLIB
+      ).catch(() => null)
+      if (res && res.ok) {
+        const info = (await res.json().catch(() => null)) as any
+        const downloadUrl = String(info?.result?.downloadUrl || info?.result?.download_url || '')
+        if (downloadUrl) {
+          const rawRes = await fetch(downloadUrl, { headers: { 'User-Agent': UA } }).catch(() => null)
+          const raw = rawRes && rawRes.ok ? await rawRes.text().catch(() => '') : ''
+          const isStub = /подключите подписку|подписк[ау] на\s*плюс|subscribe to\s*plus/i.test(raw)
+          if (raw && !isStub && /\[\d{1,3}:\d{1,2}/.test(raw)) {
+            const lines = parseLrc(raw).filter((l) => Number.isFinite(l.time) && l.text.trim())
+            if (lines.length > 0) return { lines, raw, source: 'online' }
+          }
+        }
       }
+    } catch {
+      // fall through
     }
-    return fetchLrclibLyrics(track)
+    return { lines: [], source: 'none' }
+  }
+
+  async getLyricsPrefetchTracks(): Promise<Track[]> {
+    if (!this.token()) return []
+    const { liked } = await this.getTasteSignals().catch(() => ({ liked: [], history: [] }))
+    const tracks: Track[] = [...liked]
+    const playlists = await this.getPlaylists().catch(() => [] as Playlist[])
+    const lists = await Promise.all(
+      playlists.slice(0, 16).map((playlist) =>
+        this.getPlaylistTracks(playlist.id).catch(() => [] as Track[])
+      )
+    )
+    for (const list of lists) if (list.length > 0) tracks.push(...list)
+    return dedupeTracks(tracks)
+  }
+
+  async getLyrics(track: Track): Promise<LyricResult> {
+    // Independent synchronized public catalogs are the primary path; Yandex is
+    // only the fallback (and its subscription stub is already filtered out).
+    const publicPromise = fetchLrclibLyrics(track)
+    const trackId = String(track.extra?.yandexId || track.id || '').trim()
+    const yandexPromise = this.fetchYandexLyricsById(trackId)
+    const publicRes = await publicPromise
+    if (publicRes.lines.length > 0) return publicRes
+    const yandexRes = await yandexPromise
+    return yandexRes.lines.length > 0 ? yandexRes : publicRes
+  }
+
+  /** Last-resort Yandex lookup for a track that came from another source. */
+  async getLyricsByMetadata(track: Track): Promise<LyricResult> {
+    if (!this.token()) return { lines: [], source: 'none' }
+    const title = String(track.title || '').trim()
+    const artist = String(track.artist || '').split(/[,/&]/)[0].trim()
+    if (!title) return { lines: [], source: 'none' }
+    try {
+      const res = await this.apiTimed(
+        '/search',
+        { text: `${title} ${artist}`.trim(), type: 'all', page: 0, nocorrect: 'false' },
+        6500
+      )
+      const listed: Track[] = (res?.result?.tracks?.results ?? []).filter((x: any) => x?.id).map(mapTrack)
+      const norm = (v: string) => String(v || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+      const nt = norm(title)
+      const na = norm(artist)
+      let best: { t: Track; score: number } | null = null
+      for (const t of listed) {
+        const ct = norm(t.title)
+        if (!ct || !(ct === nt || ct.includes(nt) || nt.includes(ct))) continue
+        let score = ct === nt ? 80 : 45
+        const ca = norm(t.artist)
+        if (na && (ca.includes(na) || na.includes(ca))) score += 40
+        if (track.duration > 12 && t.duration > 12) {
+          const diff = Math.abs(track.duration - t.duration)
+          if (diff <= 3) score += 25
+          else if (diff > 15) score -= 15
+        }
+        if (!best || score > best.score) best = { t, score }
+      }
+      if (best && best.score >= 55) {
+        return this.fetchYandexLyricsById(String(best.t.extra?.yandexId || best.t.id))
+      }
+    } catch {
+      // ignore
+    }
+    return { lines: [], source: 'none' }
   }
 
   async getArtistDetail(artistName: string, hintId?: string): Promise<ArtistDetail | null> {

@@ -40,12 +40,70 @@ export function canonicalTrackKey(track: Pick<Track, 'title' | 'artist'>): strin
   return `${artist}::${normalizeMatchText(title)}`
 }
 
+function titleCandidates(track: Pick<Track, 'title'>): Set<string> {
+  const raw = String(track.title ?? '').trim()
+  const out = new Set<string>()
+  const full = normalizeMatchText(raw)
+  if (full) out.add(full)
+  // "Artist - Title" on SoundCloud often has a fan uploader as track.artist.
+  const prefixed = raw.match(/^(.{1,80}?)\s+[-–—]\s+(.+)$/)
+  if (prefixed) {
+    const left = normalizeMatchText(prefixed[1])
+    const right = normalizeMatchText(prefixed[2])
+    if (right) out.add(right)
+    if (left) out.add(left)
+  }
+  return out
+}
+
+function artistCandidates(track: Pick<Track, 'title' | 'artist'>): Set<string> {
+  const out = new Set<string>()
+  const main = primaryArtistKey(track.artist)
+  if (main) out.add(main)
+  const prefixed = String(track.title ?? '').trim().match(/^(.{1,80}?)\s+[-–—]\s+(.+)$/)
+  if (prefixed) {
+    const left = normalizeMatchText(prefixed[1])
+    if (left) out.add(left)
+  }
+  return out
+}
+
+function namesOverlap(a: Set<string>, b: Set<string>): boolean {
+  for (const x of a) {
+    for (const y of b) {
+      if (!x || !y) continue
+      if (x === y) return true
+      if (x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x))) return true
+    }
+  }
+  return false
+}
+
 export function tracksLookSame(a: Track, b: Track): boolean {
   if (a.source === b.source && a.id === b.id) return true
-  if (canonicalTrackKey(a) !== canonicalTrackKey(b)) return false
-  // Empty/unknown durations must not block an otherwise exact match.
-  if (a.duration > 15 && b.duration > 15 && Math.abs(a.duration - b.duration) > 3) return false
-  return true
+  // Empty/unknown durations must not block an otherwise exact match. For the same
+  // title/artist allow small edit variations (e.g. SoundCloud re-uploads), while
+  // clearly different lengths stay separate as live/extended versions.
+  if (a.duration > 15 && b.duration > 15) {
+    const tolerance = Math.max(6, Math.max(a.duration, b.duration) * 0.08)
+    if (Math.abs(a.duration - b.duration) > tolerance) return false
+  }
+  if (canonicalTrackKey(a) === canonicalTrackKey(b)) return true
+  const aTitles = titleCandidates(a)
+  const bTitles = titleCandidates(b)
+  let titleMatch = false
+  for (const title of aTitles) {
+    if (bTitles.has(title)) {
+      titleMatch = true
+      break
+    }
+  }
+  if (!titleMatch) return false
+  const artistsMatch = namesOverlap(artistCandidates(a), artistCandidates(b))
+  if (artistsMatch) return true
+  const generic = (v: string) =>
+    !v || v === 'soundcloud' || v === 'youtube music' || v === 'unknown artist' || v === 'неизвестный исполнитель'
+  return generic(primaryArtistKey(a.artist)) || generic(primaryArtistKey(b.artist))
 }
 
 function withAvailability(track: Track, availability: TrackAvailability[]): Track {
@@ -163,10 +221,26 @@ export function mergeSearchResults(
 ): SearchResult {
   const ok = results.filter((r) => r.result)
   const failedSources = results.filter((r) => !r.result).map((r) => r.source)
-  const tracks = mergeTracks(
-    ok.map((r) => ({ source: r.source, tracks: r.result?.tracks ?? [] }))
-  )
-  const albums = mergeAlbums(ok.map((r) => ({ source: r.source, albums: r.result?.albums ?? [] })))
+  // Interleave per-source rank lists so one service's frontier doesn't push every
+  // other source below the fold; duplicate recordings still merge with availability.
+  const interleavedTrackGroups: Array<{ source: MusicSource; tracks: Track[] }> = []
+  const maxTracks = Math.max(0, ...ok.map((r) => r.result?.tracks?.length ?? 0))
+  for (let i = 0; i < maxTracks; i++) {
+    for (const r of ok) {
+      const t = r.result?.tracks?.[i]
+      if (t) interleavedTrackGroups.push({ source: r.source, tracks: [t] })
+    }
+  }
+  const tracks = mergeTracks(interleavedTrackGroups)
+  const interleavedAlbumGroups: Array<{ source: MusicSource; albums: Album[] }> = []
+  const maxAlbums = Math.max(0, ...ok.map((r) => r.result?.albums?.length ?? 0))
+  for (let i = 0; i < maxAlbums; i++) {
+    for (const r of ok) {
+      const a = r.result?.albums?.[i]
+      if (a) interleavedAlbumGroups.push({ source: r.source, albums: [a] })
+    }
+  }
+  const albums = mergeAlbums(interleavedAlbumGroups)
   const playlists: Playlist[] = []
   const seenPlaylist = new Set<string>()
   for (const r of ok) {
@@ -183,7 +257,19 @@ export function mergeSearchResults(
     tracks,
     albums,
     playlists,
-    artists: ok.flatMap((r) => r.result?.artists ?? []),
+    artists: (() => {
+      const seen = new Set<string>()
+      const out: NonNullable<SearchResult['artists']> = []
+      for (const r of ok) {
+        for (const artist of r.result?.artists ?? []) {
+          const key = normalizeMatchText(artist.name)
+          if (!key || seen.has(key)) continue
+          seen.add(key)
+          out.push(artist)
+        }
+      }
+      return out
+    })(),
     failedSources,
     unified: true
   }

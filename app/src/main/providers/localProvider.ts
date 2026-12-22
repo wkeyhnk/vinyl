@@ -463,6 +463,10 @@ export class LocalProvider implements MusicProvider {
     }
   }
 
+  async getLyricsPrefetchTracks(): Promise<Track[]> {
+    return this.ctx.db.getAllLocalTracks()
+  }
+
   async getLyrics(track: Track): Promise<LyricResult> {
     const localTrack = this.ctx.db.getLocalTrackById(track.id) ?? track
     if (localTrack.lrcPath && existsSync(localTrack.lrcPath)) {

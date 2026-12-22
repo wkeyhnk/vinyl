@@ -26,6 +26,9 @@ import type {
 import { applyNetworkProxy, inspectNetworkProxy } from './networkProxy'
 import { openAuthUrlInBestBrowser } from './authBrowser'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
+import { readStoredLyrics, writeStoredLyrics } from './domain/lyricsStore'
+import { LyricsPrefetcher } from './lyricsPrefetch'
+import { fetchLrclibLyrics } from './providers/sharedLyrics'
 import {
   albumHiddenKey,
   filterHiddenAlbums,
@@ -251,8 +254,12 @@ export function registerIpcHandlers(deps: {
       try {
         const st = await registry.getOnline(src).getAuthStatus()
         if (st.loggedIn) connected.push(src)
+        // SoundCloud is usable anonymously for search/playlists even if the
+        // transient client_id/status probe fails.
+        else if (src === 'soundcloud') connected.push(src)
       } catch {
         // ignore a broken source; the rest stay available
+        if (src === 'soundcloud') connected.push(src)
       }
     }
     if (!disabled.has('local') && db.getLocalFolders().length > 0) connected.push('local')
@@ -333,12 +340,21 @@ export function registerIpcHandlers(deps: {
     profileSources: ['yandex', 'youtube', 'spotify', 'soundcloud', 'vk']
   }))
 
+  const enqueueShelfLyrics = (shelf: AlbumShelfResult) => {
+    const tracks: Track[] = []
+    for (const alb of [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]) {
+      if (alb.tracks?.length) tracks.push(...alb.tracks)
+    }
+    if (tracks.length > 0) enqueueLyrics(tracks, false)
+  }
+
   ipcMain.handle('library:getAlbumShelf', async (_e, source: LibrarySource) => {
     const hiddenKeys = getHiddenKeys()
     const disabled = getDisabledSources()
     if (source !== 'all') {
       if (disabled.has(source)) return emptyShelf(source)
       const shelf = await registry.get(source).getAlbumShelf()
+      enqueueShelfLyrics(shelf)
       return filterShelfForHidden(shelf, hiddenKeys)
     }
     const connected = await getConnectedSources()
@@ -355,7 +371,9 @@ export function registerIpcHandlers(deps: {
       })
     }
     const merged = mergeAlbums(groups)
-    return filterShelfForHidden(buildUnifiedShelf(merged, 'all'), hiddenKeys)
+    const unified = buildUnifiedShelf(merged, 'all')
+    enqueueShelfLyrics(unified)
+    return filterShelfForHidden(unified, hiddenKeys)
   })
 
   ipcMain.handle('library:getPlaylists', async (_e, source: LibrarySource) => {
@@ -526,23 +544,35 @@ export function registerIpcHandlers(deps: {
             if (list[i]) raw.push(list[i])
           }
         }
-        return dedupeTracks(raw).slice(0, 24)
+        const batch = dedupeTracks(raw).slice(0, 24)
+        enqueueLyrics(batch)
+        return batch
       }
       if (getDisabledSources().has(source)) return []
       const provider = registry.get(source)
       if (provider.getGuessYouLikeBatch) {
-        return provider.getGuessYouLikeBatch(excludeSongIds)
+        const batch = await provider.getGuessYouLikeBatch(excludeSongIds)
+        enqueueLyrics(batch)
+        return batch
       }
       return []
     }
   )
-  ipcMain.handle('library:getAlbumDetail', (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
-    if (source === 'all' || hintAlbum?.isMerged) return hintAlbum ?? null
-    return registry.get(source).getAlbumDetail(albumId, hintAlbum)
+  ipcMain.handle('library:getAlbumDetail', async (_e, source: LibrarySource, albumId: string, hintAlbum?: Album) => {
+    if (source === 'all' || hintAlbum?.isMerged) {
+      if (hintAlbum?.tracks?.length) enqueueLyrics(hintAlbum.tracks)
+      return hintAlbum ?? null
+    }
+    const album = await registry.get(source).getAlbumDetail(albumId, hintAlbum)
+    if (album?.tracks?.length) enqueueLyrics(album.tracks)
+    return album
   })
-  ipcMain.handle('library:getPlaylistTracks', (_e, source: MusicSource, playlistId: string) => {
-    if (playlistId.startsWith('vinyl-pl-')) return db.getVinylPlaylistTracks(playlistId)
-    return registry.get(source).getPlaylistTracks(playlistId)
+  ipcMain.handle('library:getPlaylistTracks', async (_e, source: MusicSource, playlistId: string) => {
+    const tracks = playlistId.startsWith('vinyl-pl-')
+      ? db.getVinylPlaylistTracks(playlistId)
+      : await registry.get(source).getPlaylistTracks(playlistId)
+    enqueueLyrics(tracks)
+    return tracks
   })
   ipcMain.handle(
     'library:getArtistDetail',
@@ -611,6 +641,7 @@ export function registerIpcHandlers(deps: {
         if (artistDetailCache.size > 80) artistDetailCache.clear()
         artistDetailCache.set(cacheKey, { at: Date.now(), detail: rawDetail })
       }
+      enqueueLyrics(mergedTracks)
       return filterDetail(rawDetail)
     }
   )
@@ -627,7 +658,9 @@ export function registerIpcHandlers(deps: {
       if (getDisabledSources().has(source)) {
         return { source, keyword, tracks: [], albums: [], playlists: [] }
       }
-      return cleanResult(await registry.get(source).search(keyword))
+      const single = cleanResult(await registry.get(source).search(keyword))
+      enqueueLyrics(single.tracks)
+      return single
     }
     const connected = await getConnectedSources()
     const settled = await Promise.allSettled(
@@ -648,6 +681,7 @@ export function registerIpcHandlers(deps: {
       .filter((p) => p.title.toLowerCase().includes(q))
       .map((p) => ({ ...p, origin: 'vinyl' as const }))
     merged.playlists = [...nativeMatches, ...(merged.playlists ?? [])]
+    enqueueLyrics(merged.tracks, true)
     return merged
   })
 
@@ -972,42 +1006,175 @@ export function registerIpcHandlers(deps: {
   )
 
   const rawLyricsMemCache = new Map<string, LyricResult>()
-  ipcMain.handle('library:getLyrics', async (_e, track: Track, fastCacheOnly = false) => {
-    const cacheKey = `raw-lrc-v4::${track.source}::${track.id}`
-    const isLocal = track.source === 'local'
-    // Local lyrics are read from disk on demand so freshly generated word-timing
-    // sidecars (*.words.json) and translation updates appear without stale-cache delays.
-    let base = isLocal ? undefined : rawLyricsMemCache.get(cacheKey)
-    if (!base && !isLocal) {
-      const diskJson = cache.getLyric(cacheKey)
+
+  const rememberRawLyrics = (cacheKey: string, result: LyricResult) => {
+    if (result.lines.length === 0) return
+    rawLyricsMemCache.set(cacheKey, result)
+    if (rawLyricsMemCache.size > 160) {
+      const oldest = rawLyricsMemCache.keys().next().value
+      if (oldest) rawLyricsMemCache.delete(oldest)
+    }
+    try {
+      cache.putLyric(cacheKey, JSON.stringify(result))
+    } catch {
+      // ignore disk write failure
+    }
+  }
+
+  const resolveSyncedLyrics = async (track: Track): Promise<LyricResult> => {
+    const legacyKey = `raw-lrc-v4::${track.source}::${track.id}`
+    if (track.source === 'local') {
+      const localRes = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
+      if (localRes.lines.length > 0) {
+        writeStoredLyrics(db, track, localRes)
+        return localRes
+      }
+    }
+    const mem = rawLyricsMemCache.get(legacyKey)
+    if (mem && mem.lines.length > 0) return mem
+    const stored = readStoredLyrics(db, track)
+    if (stored.status === 'ok' && stored.result) return stored.result
+    if (stored.missFresh) return { lines: [], source: 'none' }
+
+    if (track.source !== 'local') {
+      const diskJson = cache.getLyric(legacyKey)
       if (diskJson) {
         try {
           const parsed = JSON.parse(diskJson) as LyricResult
           if (Array.isArray(parsed?.lines) && parsed.lines.length > 0) {
-            base = parsed
-            rawLyricsMemCache.set(cacheKey, base)
+            rememberRawLyrics(legacyKey, parsed)
+            writeStoredLyrics(db, track, parsed)
+            return parsed
           }
         } catch {
           // ignore corrupted cache
         }
       }
     }
-    if (!base) {
-      base = await registry.get(track.source).getLyrics(track)
-      if (!isLocal && base.lines.length > 0) {
-        rawLyricsMemCache.set(cacheKey, base)
-        if (rawLyricsMemCache.size > 160) {
-          const oldest = rawLyricsMemCache.keys().next().value
-          if (oldest) rawLyricsMemCache.delete(oldest)
-        }
-        try {
-          cache.putLyric(cacheKey, JSON.stringify(base))
-        } catch {
-          // ignore disk write failure
-        }
+
+    let base: LyricResult = { lines: [], source: 'none' }
+    if (track.source !== 'local') {
+      try {
+        base = await registry.get(track.source).getLyrics(track)
+      } catch {
+        base = { lines: [], source: 'none' }
       }
     }
-    if (track.source === 'local') {
+    if (base.lines.length === 0 && track.source === 'local') {
+      base = await fetchLrclibLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
+    }
+    if (base.lines.length === 0 && track.source !== 'yandex') {
+      try {
+        const yandexProvider = registry.get('yandex') as unknown as {
+          getAuthStatus?: () => Promise<{ loggedIn?: boolean }>
+          getLyricsByMetadata?: (t: Track) => Promise<LyricResult>
+        }
+        const st = await yandexProvider.getAuthStatus?.().catch(() => null)
+        if (st?.loggedIn && typeof yandexProvider.getLyricsByMetadata === 'function') {
+          const yres = await yandexProvider.getLyricsByMetadata(track).catch(() => null)
+          if (yres && yres.lines.length > 0) base = yres
+        }
+      } catch {
+        // ignore
+      }
+    }
+    writeStoredLyrics(db, track, base)
+    if (base.lines.length > 0) rememberRawLyrics(legacyKey, base)
+    return base
+  }
+
+  const lyricsPrefetcher = new LyricsPrefetcher({
+    db,
+    resolve: resolveSyncedLyrics,
+    concurrency: 3
+  })
+
+  const enqueueLyrics = (tracks: Track[] | undefined, priority = true) => {
+    if (!tracks || tracks.length === 0) return
+    try {
+      lyricsPrefetcher.enqueueTracks(tracks, priority)
+    } catch {
+      // background prefetch must never break UI requests
+    }
+  }
+
+  ipcMain.handle('library:prefetchLyrics', (_e, tracks: Track[]) => {
+    enqueueLyrics(Array.isArray(tracks) ? tracks : [], true)
+    return true
+  })
+
+  const warmLibraryLyrics = async () => {
+    const tracks: Track[] = []
+    try {
+      tracks.push(...db.getAllLocalTracks())
+    } catch {
+      // ignore
+    }
+    try {
+      for (const playlist of db.listVinylPlaylists()) {
+        try {
+          tracks.push(...db.getVinylPlaylistTracks(playlist.id))
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const saved = db.getSettings().lastPlayback
+      if (saved?.queue) tracks.push(...saved.queue)
+    } catch {
+      // ignore
+    }
+    const timeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+      Promise.race([p.catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))])
+    try {
+      const connected = await getConnectedSources()
+      await Promise.all(
+        connected
+          .filter((src) => src !== 'local')
+          .map(async (src) => {
+            try {
+              const provider = registry.get(src) as unknown as {
+                getLyricsPrefetchTracks?: () => Promise<Track[]>
+                getAlbumShelf?: () => Promise<AlbumShelfResult>
+              }
+              if (typeof provider.getLyricsPrefetchTracks === 'function') {
+                const list = await timeout(provider.getLyricsPrefetchTracks(), 15000)
+                if (list && list.length > 0) tracks.push(...list)
+              } else if (typeof provider.getAlbumShelf === 'function') {
+                const shelf = await timeout(provider.getAlbumShelf(), 10000)
+                if (shelf) {
+                  for (const alb of [...shelf.visibleAlbums, ...shelf.hiddenAlbums, ...(shelf.singles ?? [])]) {
+                    if (alb.tracks) tracks.push(...alb.tracks)
+                  }
+                }
+              }
+            } catch {
+              // partial prefetch is fine
+            }
+          })
+      )
+    } catch {
+      // ignore
+    }
+    enqueueLyrics(tracks, false)
+  }
+  setTimeout(() => {
+    void warmLibraryLyrics()
+  }, 3000).unref?.()
+
+  ipcMain.handle('library:getLyrics', async (_e, track: Track, fastCacheOnly = false) => {
+    const isLocal = track.source === 'local'
+    let base: LyricResult
+    if (isLocal) {
+      base = await registry.get('local').getLyrics(track).catch(() => ({ lines: [], source: 'none' as const }))
+      if (base.lines.length === 0) base = await resolveSyncedLyrics(track)
+    } else {
+      base = await resolveSyncedLyrics(track)
+    }
+    if (isLocal) {
       const ruMap = loadRuLinesMapForFile(track.filePath)
       if (ruMap) {
         return { ...base, lines: applyRuTranslations(base.lines, ruMap) }

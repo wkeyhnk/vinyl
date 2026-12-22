@@ -1,7 +1,7 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useEffect, useRef, useState } from 'react'
-import { Disc3, Music2, Play, Search, X } from 'lucide-react'
-import type { MusicSource, Track } from '../../../shared/types'
+import { Disc3, ListMusic, Music2, Play, Search, User2, X } from 'lucide-react'
+import type { MusicSource, Playlist, ArtistSummary, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
@@ -48,11 +48,13 @@ const SOURCE_LABELS: Record<MusicSource, string> = {
   custom: __t("Custom source")
 }
 
-type SearchTab = 'tracks' | 'albums'
+type SearchTab = 'tracks' | 'albums' | 'playlists' | 'artists'
 
 const SEARCH_TABS: Array<{ id: SearchTab; label: string; icon: React.ReactNode }> = [
-  { id: 'tracks', label: __t("Single"), icon: <Music2 size={14} /> },
-  { id: 'albums', label: __t("Albums"), icon: <Disc3 size={14} /> }
+  { id: 'tracks', label: __t("Tracks"), icon: <Music2 size={14} /> },
+  { id: 'albums', label: __t("Albums"), icon: <Disc3 size={14} /> },
+  { id: 'playlists', label: __t("Playlists"), icon: <ListMusic size={14} /> },
+  { id: 'artists', label: __t("Artists"), icon: <User2 size={14} /> }
 ]
 
 export const SearchOverlay: React.FC = () => {
@@ -64,6 +66,7 @@ export const SearchOverlay: React.FC = () => {
 
   const runSearch = useAppStore((s) => s.runSearch)
   const openAlbum = useAppStore((s) => s.openAlbum)
+  const openPlaylist = useAppStore((s) => s.openPlaylist)
   const openArtist = useAppStore((s) => s.openArtist)
   const playTrackList = useAppStore((s) => s.playTrackList)
   const openTrackMenu = useAppStore((s) => s.openTrackMenu)
@@ -88,7 +91,10 @@ export const SearchOverlay: React.FC = () => {
       if (useAppStore.getState().activeView !== 'search') return
       if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
-        setTab((cur) => (cur === 'tracks' ? 'albums' : 'tracks'))
+        setTab((cur) => {
+          const idx = SEARCH_TABS.findIndex((t) => t.id === cur)
+          return SEARCH_TABS[(idx + 1) % SEARCH_TABS.length].id
+        })
       }
     }
     window.addEventListener('keydown', onKey)
@@ -103,15 +109,19 @@ export const SearchOverlay: React.FC = () => {
 
   const tracks = searchResult?.tracks ?? []
   const albums = searchResult?.albums ?? []
-  const tabIndex = tab === 'tracks' ? 0 : 1
-  const spaceLabel = activeSource === 'all' ? __t("All sources") : SOURCE_LABELS[activeSource]
+  const playlists: Playlist[] = searchResult?.playlists ?? []
+  const artists: ArtistSummary[] = searchResult?.artists ?? []
+  const tabIndex = Math.max(0, SEARCH_TABS.findIndex((t) => t.id === tab))
+  const spaceLabel = __t("All connected sources")
   const failedLabels = (searchResult?.failedSources ?? [])
     .map((src) => SOURCE_LABELS[src])
     .filter(Boolean)
 
   const counts: Record<SearchTab, number> = {
     tracks: tracks.length,
-    albums: albums.length
+    albums: albums.length,
+    playlists: playlists.length,
+    artists: artists.length
   }
 
   return (
@@ -225,22 +235,14 @@ export const SearchOverlay: React.FC = () => {
               </div>
               <h4>{__t("Enter keywords and press Enter to explore immediately")}</h4>
               <p>
-                {activeSource === 'all' ? (
-                  __t("One merged result list: every service that has the track shows its logo on the right.")
-                ) : (
-                  <>
-                    {__t("Supported in \"")}
-                    {spaceLabel}
-                    {__t("\"Spatial search for singles and complete albums")}
-                  </>
-                )}
+                {__t("One merged result list: every service that has the track shows its logo on the right.")}
               </p>
             </div>
           ) : (
             <div className="vsearch-panes-viewport">
               <div
                 className="vsearch-panes-track"
-                style={{ transform: `translate3d(-${tabIndex * 50}%, 0, 0)` }}
+                style={{ transform: `translate3d(-${tabIndex * 25}%, 0, 0)` }}
               >
                 {/* Pane 1: Single Tracks (Luminous Frosted List) */}
                 <div className="vsearch-pane" aria-hidden={tab !== 'tracks'}>
@@ -414,6 +416,70 @@ export const SearchOverlay: React.FC = () => {
                           </div>
                         )
                       })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Pane 3: Playlists from all connected sources */}
+                <div className="vsearch-pane" aria-hidden={tab !== 'playlists'}>
+                  {playlists.length === 0 ? (
+                    <div className="vsearch-empty-pane">{__t("No related playlists found")}</div>
+                  ) : (
+                    <div className="vsearch-playlist-grid">
+                      {playlists.map((playlist) => (
+                        <button
+                          key={`${playlist.source}-${playlist.id}`}
+                          type="button"
+                          className="vsearch-playlist-card"
+                          onClick={() => void openPlaylist(playlist, { palette })}
+                        >
+                          <div className="vsearch-playlist-cover">
+                            <CoverArt src={playlist.coverUrl} alt={playlist.title} thumb />
+                          </div>
+                          <div className="vsearch-playlist-info">
+                            <div className="vsearch-playlist-title">{playlist.title}</div>
+                            <div className="vsearch-playlist-creator">{playlist.creator}</div>
+                            <div className="vsearch-playlist-badge">
+                              <SourceLogo source={playlist.source} className="vsearch-source-logo" />
+                              <span>
+                                {SOURCE_LABELS[playlist.source]}
+                                {playlist.trackCount ? ` · ${__tTpl("{0} tracks", [playlist.trackCount])}` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Pane 4: Artists from all connected sources */}
+                <div className="vsearch-pane" aria-hidden={tab !== 'artists'}>
+                  {artists.length === 0 ? (
+                    <div className="vsearch-empty-pane">{__t("No related artists found")}</div>
+                  ) : (
+                    <div className="vsearch-artist-grid">
+                      {artists.map((artist) => (
+                        <button
+                          key={`${artist.source}-${artist.id}`}
+                          type="button"
+                          className="vsearch-artist-card"
+                          onClick={() => void openArtist(artist.source, artist.name, artist.id, palette)}
+                        >
+                          <div className="vsearch-artist-avatar">
+                            {artist.avatarUrl ? (
+                              <CoverArt src={artist.avatarUrl} alt={artist.name} thumb />
+                            ) : (
+                              <User2 size={34} strokeWidth={1.4} />
+                            )}
+                          </div>
+                          <div className="vsearch-artist-name">{artist.name}</div>
+                          <div className="vsearch-artist-meta">
+                            {SOURCE_LABELS[artist.source]}
+                            {artist.albumCount ? ` · ${__tTpl("{0} albums", [artist.albumCount])}` : ''}
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>

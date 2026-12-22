@@ -194,4 +194,40 @@ describe('unifiedLibrary', () => {
     expect(merged.failedSources).toEqual(['soundcloud'])
     expect(merged.unified).toBe(true)
   })
+
+
+  it('merges a SoundCloud community upload of the same track and keeps niche remixes separate', () => {
+    const merged = mergeTracks([
+      {
+        source: 'yandex',
+        tracks: [
+          track({ id: 'y1', source: 'yandex', title: 'On Sight', artist: 'Kanye West', duration: 188 }),
+          track({ id: 'y2', source: 'yandex', title: 'On Sight', artist: 'Kanye West', duration: 240 })
+        ]
+      },
+      {
+        source: 'soundcloud',
+        tracks: [
+          track({
+            id: 'sc1',
+            source: 'soundcloud',
+            title: 'Kanye West - On Sight',
+            artist: 'YeezusLeaks',
+            duration: 189
+          }),
+          track({
+            id: 'sc2',
+            source: 'soundcloud',
+            title: 'On Sight (Remix)',
+            artist: 'YeezusLeaks',
+            duration: 190
+          })
+        ]
+      }
+    ])
+    const onSight = merged.find((t) => t.availability?.some((a) => a.track.id === 'sc1'))
+    expect(onSight?.availability?.map((a) => a.source)).toEqual(['yandex', 'soundcloud'])
+    expect(merged.find((t) => t.title === 'On Sight (Remix)')?.source).toBe('soundcloud')
+    expect(merged).toHaveLength(3)
+  })
 })
