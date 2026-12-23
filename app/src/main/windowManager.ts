@@ -665,8 +665,8 @@ export class WindowManager {
     this.mainWindow?.webContents.send('library:shelfUpdated', { source, shelf })
   }
 
-  emitAllTracksUpdated(source: LibrarySource): void {
-    this.mainWindow?.webContents.send('library:allTracksUpdated', source)
+  emitWallTracksUpdated(source: LibrarySource): void {
+    this.mainWindow?.webContents.send('library:wallTracksUpdated', source)
   }
 
   applySettings(settings: AppSettings): void {

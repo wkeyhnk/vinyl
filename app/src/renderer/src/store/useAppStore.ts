@@ -209,12 +209,9 @@ export interface AppState {
   favoriteKeys: Set<string>
   /** Composite `${source}::${albumId}` keys of user-saved external albums. */
   savedAlbumKeys: Set<string>
-  /** Experimental track wall pins (user-curated). */
-  wallTracks: Track[]
-  wallKeys: Set<string>
-  /** Unified track library per source space for the "All songs" tab. */
-  allTracksBySource: Partial<Record<LibrarySource, Track[]>>
-  allTracksLoadingBySource: Partial<Record<LibrarySource, boolean>>
+  /** Tracks derived from albums, singles and playlists per source for the track wall. */
+  wallTracksBySource: Partial<Record<LibrarySource, Track[]>>
+  wallTracksLoadingBySource: Partial<Record<LibrarySource, boolean>>
 
   // Search (scoped strictly to activeSource)
   searchKeyword: string
@@ -297,8 +294,7 @@ export interface AppState {
   loadMoreGuessYouLike: (appendToQueue?: boolean) => Promise<Track[]>
   startGuessYouLikeRadio: (startIndex?: number) => Promise<void>
   refreshSource: (source: LibrarySource, options?: { force?: boolean }) => Promise<void>
-  loadAllTracks: (source: LibrarySource, force?: boolean) => Promise<void>
-  loadWallTracks: () => Promise<void>
+  loadWallTracks: (source: LibrarySource, force?: boolean) => Promise<void>
   refreshAuthStatuses: () => Promise<void>
   refreshLocalFolders: () => Promise<void>
   pickAndAddLocalFolder: () => Promise<boolean>
@@ -375,9 +371,6 @@ export interface AppState {
   cyclePlaybackMode: () => void
   toggleLikeTrack: (track: Track) => Promise<void>
   toggleCollectAlbum: (album: Album) => Promise<void>
-  addToWall: (track: Track) => Promise<void>
-  removeFromWall: (track: Track) => Promise<void>
-  toggleWallTrack: (track: Track) => Promise<void>
   openPlaylistPicker: (track: Track) => void
   closePlaylistPicker: () => void
   addTrackToPlaylist: (playlist: Playlist, track: Track) => Promise<PlaylistMutationResult>
@@ -895,10 +888,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   hiddenItems: [],
   favoriteKeys: new Set<string>(),
   savedAlbumKeys: new Set<string>(),
-  wallTracks: [],
-  wallKeys: new Set<string>(),
-  allTracksBySource: {},
-  allTracksLoadingBySource: {},
+  wallTracksBySource: {},
+  wallTracksLoadingBySource: {},
 
   searchKeyword: '',
   searchResult: null,
@@ -1322,10 +1313,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (source !== 'local' && get().spaces.all?.loaded) {
         void get().refreshSource('all', { force: false })
       }
-      const tracksState = get().allTracksBySource
-      if (tracksState[source] || tracksState.all) {
-        void get().loadAllTracks(source, true)
-        if (tracksState.all) void get().loadAllTracks('all', true)
+      const wallState = get().wallTracksBySource
+      for (const key of Object.keys(wallState)) {
+        void get().loadWallTracks(key as LibrarySource, true)
       }
     })
     window.vinylAPI.onShelfUpdated(({ source, shelf }) => {
@@ -1345,9 +1335,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         void get().refreshSource('all', { force: false })
       }
     })
-    window.vinylAPI.onAllTracksUpdated((source) => {
-      void get().loadAllTracks(source, false)
-      if (source !== 'all') void get().loadAllTracks('all', false)
+    window.vinylAPI.onWallTracksUpdated((source) => {
+      if (get().wallTracksBySource[source]) void get().loadWallTracks(source, false)
     })
     window.vinylAPI.onRemoteCommand((cmd) => {
       if (cmd === 'toggle') void get().togglePlayPause()
@@ -1449,11 +1438,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (window.vinylAPI) {
-      const [favTracks, hidden, savedAlbums, wallTracks] = await Promise.all([
+      const [favTracks, hidden, savedAlbums] = await Promise.all([
         window.vinylAPI.getVinylPlaylistTracks(FAVORITES_PLAYLIST_ID).catch(() => []),
         window.vinylAPI.getHiddenItems().catch(() => []),
-        window.vinylAPI.listSavedAlbums().catch(() => []),
-        window.vinylAPI.listWallTracks().catch(() => [])
+        window.vinylAPI.listSavedAlbums().catch(() => [])
       ])
       set({
         favoriteKeys: new Set(favTracks.map((t) => favoriteTrackKey(t))),
@@ -1462,9 +1450,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           savedAlbums
             .filter((a) => a && a.source && a.id)
             .map((a) => albumRefKey(a.source, a.id))
-        ),
-        wallTracks,
-        wallKeys: new Set(wallTracks.map((t) => favoriteTrackKey(t)))
+        )
       })
     }
 
@@ -1603,39 +1589,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  loadAllTracks: async (source: LibrarySource, force = false) => {
+  loadWallTracks: async (source: LibrarySource, force = false) => {
     if (!window.vinylAPI) return
-    const existing = get().allTracksBySource[source]
-    if (existing && !force) {
-      // Cached list is already visible; still ask main for a stale-while-revalidate touch.
+    const existing = get().wallTracksBySource[source]
+    if (!existing || force) {
       set((s) => ({
-        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
-      }))
-    } else {
-      set((s) => ({
-        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: true }
+        wallTracksLoadingBySource: { ...s.wallTracksLoadingBySource, [source]: true }
       }))
     }
     try {
-      const tracks = await window.vinylAPI.getAllTracks(source, Boolean(force))
+      const tracks = await window.vinylAPI.getWallTracks(source, Boolean(force))
       set((s) => ({
-        allTracksBySource: { ...s.allTracksBySource, [source]: tracks },
-        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
+        wallTracksBySource: { ...s.wallTracksBySource, [source]: tracks },
+        wallTracksLoadingBySource: { ...s.wallTracksLoadingBySource, [source]: false }
       }))
     } catch {
       set((s) => ({
-        allTracksLoadingBySource: { ...s.allTracksLoadingBySource, [source]: false }
+        wallTracksLoadingBySource: { ...s.wallTracksLoadingBySource, [source]: false }
       }))
     }
-  },
-
-  loadWallTracks: async () => {
-    if (!window.vinylAPI) return
-    const tracks = await window.vinylAPI.listWallTracks().catch(() => [] as Track[])
-    set({
-      wallTracks: tracks,
-      wallKeys: new Set(tracks.map((t) => favoriteTrackKey(t)))
-    })
   },
 
   setActiveSource: async (source: LibrarySource) => {
@@ -3833,45 +3805,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       applyFavorite(!targetFavorite)
       get().showToast(__t("Failed to update Favorites"))
     }
-  },
-
-  addToWall: async (track: Track) => {
-    if (!window.vinylAPI) return
-    const key = favoriteTrackKey(track)
-    if (get().wallKeys.has(key)) return
-    const res = await window.vinylAPI.addWallTrack(track).catch(() => ({ ok: false, added: false }))
-    if (!res.ok) return
-    set((s) => {
-      const wallKeys = new Set(s.wallKeys)
-      wallKeys.add(key)
-      const exists = s.wallTracks.some((t) => favoriteTrackKey(t) === key)
-      return {
-        wallKeys,
-        wallTracks: exists ? s.wallTracks : [...s.wallTracks, track]
-      }
-    })
-    if (res.added) get().showToast(__tTpl("Added to wall: \"{0}\"", [track.title]))
-  },
-
-  removeFromWall: async (track: Track) => {
-    if (!window.vinylAPI) return
-    const key = favoriteTrackKey(track)
-    if (!get().wallKeys.has(key)) return
-    await window.vinylAPI.removeWallTrack(track.source, track.id).catch(() => null)
-    set((s) => {
-      const wallKeys = new Set(s.wallKeys)
-      wallKeys.delete(key)
-      return {
-        wallKeys,
-        wallTracks: s.wallTracks.filter((t) => favoriteTrackKey(t) !== key)
-      }
-    })
-    get().showToast(__tTpl("Removed from wall: \"{0}\"", [track.title]))
-  },
-
-  toggleWallTrack: async (track: Track) => {
-    if (get().wallKeys.has(favoriteTrackKey(track))) await get().removeFromWall(track)
-    else await get().addToWall(track)
   },
 
   toggleCollectAlbum: async (album: Album) => {

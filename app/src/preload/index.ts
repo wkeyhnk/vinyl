@@ -150,8 +150,8 @@ const vinylAPI = {
     ipcRenderer.invoke('library:restoreHiddenItem', key),
   getAlbumShelf: (source: LibrarySource, force?: boolean): Promise<AlbumShelfResult> =>
     ipcRenderer.invoke('library:getAlbumShelf', source, Boolean(force)),
-  getAllTracks: (source: LibrarySource, force?: boolean): Promise<Track[]> =>
-    ipcRenderer.invoke('library:getAllTracks', source, Boolean(force)),
+  getWallTracks: (source: LibrarySource, force?: boolean): Promise<Track[]> =>
+    ipcRenderer.invoke('library:getWallTracks', source, Boolean(force)),
   listBlockedTracks: (): Promise<Array<{ key: string; source: MusicSource; trackId: string; sig: string; title?: string; artist?: string }>> =>
     ipcRenderer.invoke('library:listBlockedTracks'),
   blockTrack: (track: Track): Promise<{ ok: boolean }> =>
@@ -438,11 +438,11 @@ const vinylAPI = {
       ipcRenderer.removeListener('library:shelfUpdated', handler)
     }
   },
-  onAllTracksUpdated: (cb: (source: LibrarySource) => void) => {
+  onWallTracksUpdated: (cb: (source: LibrarySource) => void) => {
     const handler = (_e: unknown, src: LibrarySource) => cb(src)
-    ipcRenderer.on('library:allTracksUpdated', handler)
+    ipcRenderer.on('library:wallTracksUpdated', handler)
     return () => {
-      ipcRenderer.removeListener('library:allTracksUpdated', handler)
+      ipcRenderer.removeListener('library:wallTracksUpdated', handler)
     }
   },
   onNavigate: (cb: (dir: 'back' | 'forward') => void) => {

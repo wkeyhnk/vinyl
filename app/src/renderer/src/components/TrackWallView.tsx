@@ -1,12 +1,10 @@
 import { t as __t, tTpl as __tTpl } from '../i18n'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  Check,
   Dices,
   Loader2,
   Pause,
   Play,
-  Plus,
   Search,
   Shuffle,
   X
@@ -490,14 +488,12 @@ interface TrackWallViewProps {
 }
 
 export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }) => {
-  const allTracksBySource = useAppStore((s) => s.allTracksBySource)
   const activeSource = useAppStore((s) => s.activeSource)
   const spaceShelf = useAppStore((s) => s.spaces[s.activeSource]?.shelf)
   const openAlbum = useAppStore((s) => s.openAlbum)
-  const loadAllTracks = useAppStore((s) => s.loadAllTracks)
-  const wallTracks = useAppStore((s) => s.wallTracks)
-  const wallKeys = useAppStore((s) => s.wallKeys)
-  const toggleWallTrack = useAppStore((s) => s.toggleWallTrack)
+  const sourceWallTracks = useAppStore((s) => s.wallTracksBySource[s.activeSource])
+  const loadingWall = useAppStore((s) => Boolean(s.wallTracksLoadingBySource[s.activeSource]))
+  const loadWallTracks = useAppStore((s) => s.loadWallTracks)
   const currentTrack = useAppStore((s) => s.currentTrack)
   const isPlaying = useAppStore((s) => s.isPlaying)
   const playerPalette = useAppStore((s) => s.playerPalette)
@@ -579,17 +575,9 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
 
   useEffect(() => {
     if (!isVisible) return
-    void loadAllTracks('all', false)
-  }, [isVisible, loadAllTracks])
+    void loadWallTracks(activeSource, false)
+  }, [isVisible, activeSource, loadWallTracks])
 
-  const libraryTracks = useMemo(
-    () => allTracksBySource.all ?? allTracksBySource[activeSource] ?? [],
-    [allTracksBySource, activeSource]
-  )
-  const libraryKeys = useMemo(
-    () => new Set(libraryTracks.map((t) => favoriteTrackKey(t))),
-    [libraryTracks]
-  )
   const wallAlbums = useMemo(() => {
     if (!spaceShelf) return [] as Album[]
     return [...spaceShelf.visibleAlbums, ...spaceShelf.hiddenAlbums].filter((alb) => {
@@ -600,14 +588,11 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
 
   const wallTrackList = useMemo(() => {
     const map = new Map<string, Track>()
-    for (const t of libraryTracks) {
-      if (hasAuthenticCover(t)) map.set(favoriteTrackKey(t), t)
-    }
-    for (const t of wallTracks) {
+    for (const t of sourceWallTracks ?? []) {
       if (hasAuthenticCover(t)) map.set(favoriteTrackKey(t), t)
     }
     return Array.from(map.values())
-  }, [libraryTracks, wallTracks])
+  }, [sourceWallTracks])
 
   const orderedTracks = useMemo(
     () => spacedTrackOrder(wallTrackList, layoutSeed),
@@ -1310,7 +1295,7 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   }
 
   const accent = playerPalette.accent || '#e4c997'
-  const loadingAll = allTracksBySource.all === undefined
+  const loadingAll = loadingWall || sourceWallTracks === undefined
   const hudHasQuery = Boolean(query.trim())
 
   return (
@@ -1397,50 +1382,34 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
             ) : searchResults.length === 0 ? (
               <div className="collage-search-empty">{__t("Nothing found")}</div>
             ) : (
-              searchResults.map((t) => {
-                const key = favoriteTrackKey(t)
-                const inLibrary = libraryKeys.has(key)
-                const pinned = wallKeys.has(key)
-                return (
-                  <div
-                    key={key}
-                    className="collage-search-item track-wall-search-item"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void playTrackList([t], 0, false)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void playTrackList([t], 0, false)
-                    }}
-                  >
-                    <div className="collage-search-thumb">
-                      <CoverArt src={t.coverUrl} alt={t.title} thumb />
-                    </div>
-                    <div className="collage-search-meta">
-                      <div className="collage-search-title">{t.title}</div>
-                      <div className="collage-search-sub">{t.artist}</div>
-                    </div>
-                    {inLibrary ? (
-                      <span className="track-wall-added-pill" title={__t("Already on the wall")}>
-                        <Check size={12} />
-                        <span>{__t("On wall")}</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`track-wall-add-btn ${pinned ? 'is-on' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void toggleWallTrack(t)
-                        }}
-                        title={pinned ? __t("Remove from wall") : __t("Add to wall")}
-                      >
-                        {pinned ? <Check size={13} /> : <Plus size={13} />}
-                        <span>{pinned ? __t("On wall") : __t("Add to wall")}</span>
-                      </button>
-                    )}
+              searchResults.map((t) => (
+                <div
+                  key={favoriteTrackKey(t)}
+                  className="collage-search-item track-wall-search-item"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setQuery('')
+                    setSearchOpen(false)
+                    void playTrackList([t], 0, false)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      setQuery('')
+                      setSearchOpen(false)
+                      void playTrackList([t], 0, false)
+                    }
+                  }}
+                >
+                  <div className="collage-search-thumb">
+                    <CoverArt src={t.coverUrl} alt={t.title} thumb />
                   </div>
-                )
-              })
+                  <div className="collage-search-meta">
+                    <div className="collage-search-title">{t.title}</div>
+                    <div className="collage-search-sub">{t.artist}</div>
+                  </div>
+                </div>
+              ))
             )}
           </div>
         )}

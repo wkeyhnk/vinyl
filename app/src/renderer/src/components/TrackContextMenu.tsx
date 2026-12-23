@@ -1,7 +1,7 @@
 import { t as __t } from '../i18n'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Disc3, FileText, Heart, LayoutGrid, ListMusic, ListPlus, ListStart, Play, UserRound, X } from 'lucide-react'
+import { Disc3, FileText, Heart, ListMusic, ListPlus, ListStart, Play, UserRound, X } from 'lucide-react'
 import { favoriteTrackKey, useAppStore } from '../store/useAppStore'
 import { CoverArt } from './CoverArt'
 
@@ -13,8 +13,6 @@ export const TrackContextMenu: React.FC = () => {
   const addTrackToQueue = useAppStore((s) => s.addTrackToQueue)
   const removeQueueTrackAt = useAppStore((s) => s.removeQueueTrackAt)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
-  const wallKeys = useAppStore((s) => s.wallKeys)
-  const toggleWallTrack = useAppStore((s) => s.toggleWallTrack)
   const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
   const openTrackLyrics = useAppStore((s) => s.openTrackLyrics)
   const openAlbum = useAppStore((s) => s.openAlbum)
@@ -81,7 +79,6 @@ export const TrackContextMenu: React.FC = () => {
   )
   const queueIdx = queue.findIndex((t) => t.id === track.id && t.source === track.source)
   const isFavorite = favoriteKeys.has(favoriteTrackKey(track))
-  const isOnWall = wallKeys.has(favoriteTrackKey(track))
   const run = (fn: () => void) => {
     close()
     fn()
@@ -219,15 +216,6 @@ export const TrackContextMenu: React.FC = () => {
           </button>
         )}
         <div className="track-menu-sep" />
-        <button
-          type="button"
-          role="menuitem"
-          className="track-menu-item"
-          onClick={() => run(() => void toggleWallTrack(track))}
-        >
-          <LayoutGrid size={15} />
-          <span>{isOnWall ? __t("Remove from wall") : __t("Add to wall")}</span>
-        </button>
         <button
           type="button"
           role="menuitem"

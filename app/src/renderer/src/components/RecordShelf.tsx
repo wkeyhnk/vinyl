@@ -38,7 +38,6 @@ import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/window
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { CoverArt } from './CoverArt'
 import { ColorWheelView, buildColorWheelTheme } from './ColorWheelView'
-import { AllTracksView } from './AllTracksView'
 import { ExploreView } from './ExploreView'
 import { VinylLogo } from './VinylLogo'
 
@@ -48,9 +47,8 @@ const SHELF_TAB_INDEX: Record<ShelfTab, number> = {
   albums: 0,
   singles: 1,
   playlists: 2,
-  tracks: 3,
-  colorwheel: 4,
-  explore: 5
+  colorwheel: 3,
+  explore: 4
 }
 
 const SOURCE_TITLES: Record<OnlineSource, string> = {
@@ -1316,14 +1314,6 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
       accent: '#7c8cf8',
       meshColors: ['#2c3a66', '#161f3a', '#4a5a9c', '#0d1326', '#7c8cf8']
     },
-    tracks: {
-      ...DEFAULT_PALETTE,
-      bgPrimary: '#1d2738',
-      bgSecondary: '#111827',
-      bgTertiary: '#080c14',
-      accent: '#9db8ff',
-      meshColors: ['#2d3c5c', '#161f33', '#4c5f8f', '#0c1220', '#9db8ff']
-    },
     colorwheel: buildColorWheelTheme(218, false),
     explore: {
       ...DEFAULT_PALETTE,
@@ -1608,9 +1598,9 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
           {(() => {
             const activeTabIdx = Math.max(0, SHELF_TAB_INDEX[space.shelfTab])
             return (
-              <div className="segmented-tabs cf-segmented-tabs is-sext" role="tablist">
+              <div className="segmented-tabs cf-segmented-tabs is-quint" role="tablist">
                 <div
-                  className="segmented-tab-indicator is-sext"
+                  className="segmented-tab-indicator is-quint"
                   style={{ transform: `translate3d(${activeTabIdx * 100}%, 0, 0)` }}
                   aria-hidden="true"
                 />
@@ -1635,13 +1625,6 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   onClick={() => setShelfTab('playlists')}
                 >
                   {__t("Playlists")}</button>
-                <button
-                  role="tab"
-                  aria-selected={space.shelfTab === 'tracks'}
-                  className={`segmented-tab ${space.shelfTab === 'tracks' ? 'active' : ''}`}
-                  onClick={() => setShelfTab('tracks')}
-                >
-                  {__t("All songs")}</button>
                 <button
                   role="tab"
                   aria-selected={space.shelfTab === 'colorwheel'}
@@ -1939,13 +1922,6 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   }
                 />
               )}
-            </div>
-          )}
-
-          {/* Unified All Songs Pane */}
-          {isTabMounted('tracks') && (
-            <div className={paneClass('tracks')} aria-hidden={space.shelfTab !== 'tracks'}>
-              <AllTracksView isActive={isVisible && space.shelfTab === 'tracks'} />
             </div>
           )}
 

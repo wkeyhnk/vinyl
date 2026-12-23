@@ -425,7 +425,7 @@ export function registerIpcHandlers(deps: {
   const allTracksInFlight = new Map<LibrarySource, Promise<Track[]>>()
   const allTracksMem = new Map<LibrarySource, { at: number; tracks: Track[] }>()
   const shelfCacheKey = (source: MusicSource) => `shelf-cache:v5:${source}`
-  const allTracksCacheKey = (source: LibrarySource) => `all-tracks-cache:v5:${source}`
+  const allTracksCacheKey = (source: LibrarySource) => `wall-tracks-cache:v1:${source}`
   const playlistTracksCacheKey = (source: MusicSource, playlistId: string) =>
     `all-tracks-pl:v4:${source}:${playlistId}`
 
@@ -695,7 +695,6 @@ export function registerIpcHandlers(deps: {
       for (const album of db.listSavedAlbums()) {
         for (const t of album.tracks ?? []) pushExtra(t)
       }
-      for (const t of db.listWallTracks()) pushExtra(t)
 
       const allGroups = [
         ...providerGroups,
@@ -730,7 +729,7 @@ export function registerIpcHandlers(deps: {
     if (allTracksInFlight.has(source)) return
     void rebuildAllTracks(source)
       .then(() => {
-        windowManager.emitAllTracksUpdated(source)
+        windowManager.emitWallTracksUpdated(source)
       })
       .catch(() => {
         // keep serving the cached list when a background rebuild fails
@@ -738,7 +737,7 @@ export function registerIpcHandlers(deps: {
   }
 
   ipcMain.handle(
-    'library:getAllTracks',
+    'library:getWallTracks',
     async (_e, source: LibrarySource, force = false): Promise<Track[]> => {
       const mem = allTracksMem.get(source)
       if (mem && !force) {
