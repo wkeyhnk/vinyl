@@ -30,6 +30,8 @@ import {
   getVisibleTranslation
 } from '../../../shared/lrcParser'
 import { getLyricPreviewVisual } from '../utils/lyricPreview'
+import { getConnectedSearchSources } from '../../../shared/searchFilter'
+import { layoutLatin, matchesQuery, normalizeSearch } from '../../../shared/wallSearch'
 import type { Album, LyricLine, PaletteTheme, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -1011,6 +1013,7 @@ const CollageMacroBlock: React.FC<CollageMacroBlockProps> = React.memo(
           return (
             <div
               key={tileKey}
+              data-album-id={album.id}
               role="button"
               tabIndex={0}
               className={`collage-tile ${isLarge ? 'is-large' : ''} ${
@@ -1260,8 +1263,11 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
   const [searchQuery, setSearchQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [remoteTracks, setRemoteTracks] = useState<Track[]>([])
+  const [remoteAlbums, setRemoteAlbums] = useState<Album[]>([])
   const [searchingRemote, setSearchingRemote] = useState(false)
   const [jumpedHint, setJumpedHint] = useState<{ album: Album; track?: Track } | null>(null)
+  const [typeQuery, setTypeQuery] = useState('')
+  const [activeAlbumMatchPos, setActiveAlbumMatchPos] = useState(0)
 
   // Endless Linear 3D Cover-Flow Picker state (background wall stays 100% still!)
   const [pickerLoading, setPickerLoading] = useState(false)
@@ -1898,37 +1904,46 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
     setPickerOpen(true)
   }, [allAlbums, pickerLoading])
 
-  // Remote search for songs inside the active source
+  // Hybrid remote search across all connected sources (works even when the album is not on the wall yet)
   useEffect(() => {
     const q = searchQuery.trim()
     if (!q || !window.vinylAPI) {
       setRemoteTracks([])
+      setRemoteAlbums([])
       setSearchingRemote(false)
       return
     }
     let cancelled = false
     setSearchingRemote(true)
     const timer = window.setTimeout(() => {
-      void window.vinylAPI
-        .search(activeSource, q)
+      const st = useAppStore.getState()
+      const connected = getConnectedSearchSources({
+        authStatuses: st.authStatuses,
+        localFolders: st.localFolders,
+        disabledSources: st.settings.disabledSources
+      })
+      void window.vinylAPI!
+        .search('all', q, connected)
         .then((res) => {
           if (!cancelled) {
             setRemoteTracks(res?.tracks ?? [])
+            setRemoteAlbums(res?.albums ?? [])
             setSearchingRemote(false)
           }
         })
         .catch(() => {
           if (!cancelled) {
             setRemoteTracks([])
+            setRemoteAlbums([])
             setSearchingRemote(false)
           }
         })
-    }, 240)
+    }, 220)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [activeSource, searchQuery])
+  }, [searchQuery])
 
   const searchHits: CollageSearchHit[] = useMemo(() => {
     const q = normalizeMatch(searchQuery)
@@ -1974,9 +1989,18 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
           (a) =>
             normalizeMatch(a.title) === normalizeMatch(tr.albumTitle) &&
             normalizeMatch(a.artist).includes(normalizeMatch(tr.artist).slice(0, 2))
-        )
-      if (!matchedAlbum) continue
-      const k = `song:${matchedAlbum.id}:${tr.title}`
+        ) ?? {
+          id: tr.albumId || `remote-album-${tr.source}-${tr.id}`,
+          source: tr.source,
+          title: tr.albumTitle || tr.title,
+          artist: tr.artist,
+          coverUrl: tr.coverUrl,
+          year: tr.year,
+          trackCount: 1,
+          totalPlayCount: 0,
+          collectedTrackCount: 0
+        }
+      const k = `song:${tr.source}:${tr.id}`
       if (!seenKeys.has(k)) {
         seenKeys.add(k)
         hits.push({
@@ -1987,6 +2011,23 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
           coverUrl: matchedAlbum.coverUrl || tr.coverUrl,
           album: matchedAlbum,
           track: tr
+        })
+      }
+    }
+
+    for (const alb of remoteAlbums) {
+      const known = allAlbums.find((a) => a.source === alb.source && a.id === alb.id)
+      const wallAlbum = known ?? alb
+      const k = `album:${alb.source}:${alb.id}`
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k)
+        hits.push({
+          key: k,
+          kind: 'album',
+          title: alb.title,
+          subtitle: alb.artist,
+          coverUrl: wallAlbum.coverUrl,
+          album: wallAlbum
         })
       }
     }
@@ -2008,8 +2049,174 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
       }
     }
 
-    return hits.slice(0, 14)
+    return hits.slice(0, 24)
   }, [allAlbums, remoteTracks, searchQuery])
+
+  // Keyboard type-to-find on the album wall (same interaction as the track wall)
+  const albumMatchEntries = useMemo(() => {
+    const q = typeQuery.trim()
+    if (!q) return [] as Array<{ idx: number; score: number; title: string }>
+    const found: Array<{ idx: number; score: number; title: string }> = []
+    for (let i = 0; i < allAlbums.length; i++) {
+      const alb = allAlbums[i]
+      const res = matchesQuery(normalizeSearch(`${alb.title} ${alb.artist}`), q)
+      if (res.ok) found.push({ idx: i, score: res.score, title: alb.title })
+    }
+    found.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'ru'))
+    return found
+  }, [typeQuery, allAlbums])
+  const albumMatchIndices = useMemo(() => albumMatchEntries.map((e) => e.idx), [albumMatchEntries])
+  const activeAlbumMatchIdx =
+    albumMatchIndices.length > 0
+      ? albumMatchIndices[Math.max(0, Math.min(albumMatchIndices.length - 1, activeAlbumMatchPos))]
+      : null
+  const activeAlbumMatch =
+    activeAlbumMatchIdx !== null ? allAlbums[activeAlbumMatchIdx] ?? null : null
+  const albumMatchIdSet = useMemo(
+    () => new Set(albumMatchEntries.map((e) => allAlbums[e.idx]?.id).filter(Boolean) as string[]),
+    [albumMatchEntries, allAlbums]
+  )
+
+  useEffect(() => {
+    setActiveAlbumMatchPos(0)
+  }, [typeQuery])
+
+  // Direct DOM highlight: typing never re-renders the wall blocks.
+  useEffect(() => {
+    const root = viewportRef.current
+    if (!root) return
+    const q = typeQuery.trim()
+    const activeId = q ? activeAlbumMatch?.id ?? null : null
+    const tiles = root.querySelectorAll<HTMLElement>('.collage-tile')
+    for (const el of tiles) {
+      const id = el.dataset.albumId || ''
+      const isMatch = Boolean(q && albumMatchIdSet.has(id))
+      el.classList.toggle('is-album-match', isMatch)
+      el.classList.toggle('is-album-dim', Boolean(q && !isMatch))
+      el.classList.toggle('is-album-active-match', Boolean(activeId && id === activeId))
+    }
+  }, [typeQuery, albumMatchIdSet, activeAlbumMatch?.id, macroRange, allAlbums])
+
+  const albumTypeGlideTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (albumTypeGlideTimerRef.current) {
+      window.clearTimeout(albumTypeGlideTimerRef.current)
+      albumTypeGlideTimerRef.current = null
+    }
+    if (!typeQuery.trim() || !activeAlbumMatch) return
+    const albumId = activeAlbumMatch.id
+    albumTypeGlideTimerRef.current = window.setTimeout(() => {
+      albumTypeGlideTimerRef.current = null
+      const loc = albumLocationMap.get(albumId)
+      if (!loc) return
+      setSelectedTileKey(loc.tileKey)
+      glideCameraTo(loc.cx, loc.cy, 0.15, 3200)
+    }, 140)
+    return () => {
+      if (albumTypeGlideTimerRef.current) {
+        window.clearTimeout(albumTypeGlideTimerRef.current)
+        albumTypeGlideTimerRef.current = null
+      }
+    }
+  }, [activeAlbumMatch, typeQuery, albumLocationMap, glideCameraTo])
+
+  const albumKeyboardRef = useRef({
+    matches: albumMatchIndices,
+    pos: activeAlbumMatchPos,
+    albums: allAlbums,
+    query: typeQuery
+  })
+  albumKeyboardRef.current = {
+    matches: albumMatchIndices,
+    pos: activeAlbumMatchPos,
+    albums: allAlbums,
+    query: typeQuery
+  }
+
+  useEffect(() => {
+    if (!isVisible) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      const st = useAppStore.getState()
+      if (
+        st.showSettings ||
+        st.showQueueDrawer ||
+        st.showSourceHub ||
+        st.playlistPickerTrack ||
+        st.trackMenu ||
+        st.lyricsPanelOpen ||
+        st.showOnboarding ||
+        pickerOpen
+      ) {
+        return
+      }
+      const { matches, pos, albums, query: currentQ } = albumKeyboardRef.current
+      if (e.key === 'Escape') {
+        if (currentQ) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          setTypeQuery('')
+        }
+        return
+      }
+      if (e.key === 'Backspace') {
+        if (currentQ) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          setTypeQuery(currentQ.slice(0, -1))
+        }
+        return
+      }
+      if (e.key === 'Enter' && currentQ.trim() && matches.length > 0) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        const alb = albums[matches[Math.max(0, Math.min(matches.length - 1, pos))]]
+        setTypeQuery('')
+        setSearchOpen(false)
+        setJumpedHint(null)
+        if (alb) void openAlbum(alb)
+        return
+      }
+      if (
+        currentQ.trim() &&
+        matches.length > 0 &&
+        (e.key === 'Tab' || e.key === 'ArrowDown' || e.key === 'ArrowRight')
+      ) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setActiveAlbumMatchPos((p) => (p + 1) % matches.length)
+        return
+      }
+      if (
+        currentQ.trim() &&
+        matches.length > 0 &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowLeft')
+      ) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setActiveAlbumMatchPos((p) => (p - 1 + matches.length) % matches.length)
+        return
+      }
+      if (e.key.length === 1) {
+        if (e.key === ' ' && !currentQ) return
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setTypeQuery((q) => (q.length >= 64 ? q : q + e.key))
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [isVisible, openAlbum, pickerOpen])
 
   // 360° omnidirectional mouse drag + 2D wheel panning
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2191,7 +2398,7 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
 
   return (
     <section
-      className={`collage-scene ${cursorHidden ? 'is-cursor-hidden' : ''}`}
+      className={`collage-scene ${cursorHidden ? 'is-cursor-hidden' : ''} ${typeQuery.trim() ? 'is-album-searching' : ''}`}
       style={{ '--collage-accent': palette.accent || '#e4c997' } as React.CSSProperties}
       onPointerMove={resetCursorIdleTimer}
       onPointerDown={resetCursorIdleTimer}
@@ -2286,6 +2493,26 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
           </div>
         )}
       </div>
+
+      {typeQuery.trim() && (
+        <div className="track-wall-query-hud album-wall-query-hud">
+          <Search size={14} />
+          <span className="track-wall-query-text">{typeQuery}</span>
+          {/[\u0400-\u04FF]/i.test(typeQuery) && layoutLatin(typeQuery) !== typeQuery && (
+            <span className="track-wall-query-latin">{layoutLatin(typeQuery)}</span>
+          )}
+          <span className={`track-wall-query-count ${albumMatchIndices.length === 0 ? 'is-empty' : ''}`}>
+            {albumMatchIndices.length > 0
+              ? `${Math.max(1, activeAlbumMatchPos + 1)} / ${albumMatchIndices.length}`
+              : __t("Nothing found")}
+          </span>
+          <span className="track-wall-query-hint">
+            {albumMatchIndices.length > 0
+              ? __t("Enter — open · Tab — next · Esc — clear")
+              : __t("Esc — clear")}
+          </span>
+        </div>
+      )}
 
       {allAlbums.length === 0 ? (
         <div className="collage-empty">

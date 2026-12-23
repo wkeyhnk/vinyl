@@ -16714,3 +16714,45 @@ button {
     animation-duration: 1ms !important;
   }
 }
+
+/* Album wall type-to-find search highlighting */
+.collage-scene.is-album-searching .collage-tile .collage-tile-inner {
+  transition: opacity 160ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.collage-scene.is-album-searching .collage-tile.is-album-dim .collage-tile-inner {
+  opacity: 0.2;
+}
+
+.collage-scene.is-album-searching .collage-tile.is-album-match .collage-tile-inner,
+.collage-scene.is-album-searching .collage-tile.is-album-match:hover .collage-tile-inner {
+  opacity: 1;
+  transform: translateY(-5px) scale(1.03);
+  border-color: rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 22px 46px rgba(0, 0, 0, 0.58),
+    0 0 0 1px rgba(255, 255, 255, 0.34),
+    0 0 30px rgba(255, 255, 255, 0.28);
+}
+
+.collage-scene.is-album-searching .collage-tile.is-album-active-match .collage-tile-inner {
+  border-color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 26px 54px rgba(0, 0, 0, 0.62),
+    0 0 0 2px rgba(255, 255, 255, 0.42),
+    0 0 38px rgba(255, 255, 255, 0.38);
+}
+
+.collage-scene.is-album-searching .collage-floating-spotlight-layer {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.collage-scene.is-album-searching .collage-floating-spotlight-layer * {
+  pointer-events: none !important;
+}
+
+.collage-scene.is-album-searching .collage-infinite-viewport.has-floating-layer .collage-world-layer {
+  filter: brightness(0.94) saturate(1.02);
+}

@@ -1308,4 +1308,5 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Focus on the track wall": "Показать центр стены треков",
  "Re-shuffle the wall": "Перемешать стену",
  "Double-click the card or press play to start this track": "Дважды нажмите на карточку или нажмите кнопку воспроизведения, чтобы включить трек",
+ "Enter — open · Tab — next · Esc — clear": "Enter — открыть · Tab — следующий · Esc — сбросить",
 }

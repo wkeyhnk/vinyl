@@ -425,7 +425,7 @@ export function registerIpcHandlers(deps: {
   const allTracksInFlight = new Map<LibrarySource, Promise<Track[]>>()
   const allTracksMem = new Map<LibrarySource, { at: number; tracks: Track[] }>()
   const shelfCacheKey = (source: MusicSource) => `shelf-cache:v5:${source}`
-  const allTracksCacheKey = (source: LibrarySource) => `wall-tracks-cache:v1:${source}`
+  const allTracksCacheKey = (source: LibrarySource) => `wall-tracks-cache:v2:${source}`
   const playlistTracksCacheKey = (source: MusicSource, playlistId: string) =>
     `all-tracks-pl:v4:${source}:${playlistId}`
 
@@ -610,15 +610,20 @@ export function registerIpcHandlers(deps: {
   }
 
   const collectPlaylistTracks = async (source: MusicSource): Promise<Track[]> => {
+    const hiddenKeys = getHiddenKeys()
     if (source === 'local') {
       const local = await registry.get('local').getPlaylists().catch(() => [])
+      const visible = filterHiddenPlaylists(local, hiddenKeys)
       const tracks: Track[] = []
-      for (const pl of local) {
+      for (const pl of visible) {
         if (pl.tracks?.length) tracks.push(...pl.tracks)
       }
       return tracks
     }
-    const playlists = await readProviderPlaylists(source).catch(() => [])
+    const playlists = filterHiddenPlaylists(
+      await readProviderPlaylists(source).catch(() => []),
+      hiddenKeys
+    )
     const out: Track[] = []
     const queue = [...playlists]
     const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
@@ -657,7 +662,8 @@ export function registerIpcHandlers(deps: {
       return db.getAllLocalTracks()
     }
     if (!connected.includes(source)) return []
-    const { shelf } = await getProviderShelfWithCache(source, false)
+    const { shelf: rawShelf } = await getProviderShelfWithCache(source, false)
+    const shelf = processProviderShelf(source, rawShelf, getHiddenKeys(), db.listSavedAlbums())
     const shelfTracks = await collectShelfTracks(source, shelf)
     const playlistTracks = await collectPlaylistTracks(source)
     return [...shelfTracks, ...playlistTracks]
@@ -685,14 +691,15 @@ export function registerIpcHandlers(deps: {
         extraBySource.set(track.source, list)
       }
       // Vinyl-owned playlists (including Favorites) are part of the known library.
+      const hiddenKeysForExtras = getHiddenKeys()
       try {
-        for (const pl of db.listVinylPlaylists()) {
+        for (const pl of filterHiddenPlaylists(db.listVinylPlaylists(), hiddenKeysForExtras)) {
           for (const t of db.getVinylPlaylistTracks(pl.id)) pushExtra(t)
         }
       } catch {
         // ignore
       }
-      for (const album of db.listSavedAlbums()) {
+      for (const album of filterHiddenAlbums(db.listSavedAlbums(), hiddenKeysForExtras)) {
         for (const t of album.tracks ?? []) pushExtra(t)
       }
 
