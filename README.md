@@ -4,20 +4,37 @@
 
 # Vinyl
 
-Desktop music player for Linux and Windows. Plays local files and music from connected streaming accounts in one library.
+**Listen to full tracks without a subscription.** Play music from Yandex Music, YouTube Music, Spotify, SoundCloud and VK Music, or import your own albums from folders on your computer.
 
-[Download](https://github.com/wkeyhnk/vinyl/releases/latest) · [Sources](#online-sources) · [Keyboard shortcuts](#keyboard-shortcuts)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-1f2937?style=flat-square)](#installation)
+[![Electron](https://img.shields.io/badge/Electron-45-2b2e3b?style=flat-square&logo=electron&logoColor=9feaf9)](https://www.electronjs.org/)
+[![React](https://img.shields.io/badge/React-19-0b1f2a?style=flat-square&logo=react&logoColor=61dafb)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-10202e?style=flat-square&logo=typescript&logoColor=3178c6)](https://www.typescriptlang.org/)
+[![License](https://img.shields.io/badge/license-MIT-c9a35b?style=flat-square)](LICENSE)
+
+<br />
+
+[![Local files](https://img.shields.io/badge/Local%20files-6B7280?style=for-the-badge)](#local-files)
+[![Yandex Music](https://img.shields.io/badge/Yandex%20Music-FFCC00?style=for-the-badge)](#online-sources)
+[![YouTube Music](https://img.shields.io/badge/YouTube%20Music-FF0000?style=for-the-badge&logo=youtubemusic&logoColor=white)](#online-sources)
+[![Spotify](https://img.shields.io/badge/Spotify-1DB954?style=for-the-badge&logo=spotify&logoColor=white)](#online-sources)
+[![SoundCloud](https://img.shields.io/badge/SoundCloud-FF5500?style=for-the-badge&logo=soundcloud&logoColor=white)](#online-sources)
+[![VK Music](https://img.shields.io/badge/VK%20Music-0077FF?style=for-the-badge&logo=vk&logoColor=white)](#online-sources)
+
+[Download](https://github.com/wkeyhnk/vinyl/releases/latest) · [Online sources](#online-sources) · [Keyboard shortcuts](#keyboard-shortcuts)
 
 </div>
 
 ![Vinyl turntable with a record, tonearm and synced lyrics](screenshots/vinyl-player.jpg)
+
+Import your own albums by adding music folders. Connect Yandex Music, YouTube Music, Spotify, SoundCloud or VK Music to load saved music, liked tracks and playlists, or connect a custom Subsonic/Navidrome/JSON source. Everything plays in one library with synced lyrics, album wall, track wall and a floating player card.
 
 This repository contains the application code only. Music, lyrics, translations and video clips are not included.
 
 ## What it does
 
 - **Local library.** FLAC, WAV, MP3, M4A, AAC, OGG and Opus files, folder scanning, cover art and sidecar `.lrc` lyrics.
-- **Online sources.** Yandex Music, YouTube Music, Spotify, SoundCloud, VK Music, and a custom Subsonic/Navidrome or JSON source.
+- **Online sources.** Yandex Music, YouTube Music, Spotify, SoundCloud, VK Music, and a custom Subsonic/Navidrome or JSON source. All play full tracks without a subscription.
 - **One library.** Connected accounts appear in an "All sources" space. Duplicate tracks and releases are merged, and search checks every connected source.
 - **Playlists.** Vinyl playlists accept tracks from any source. Editable service playlists write changes back to the account. Read-only playlists can be copied to Vinyl.
 - **Album wall.** Bento mosaic of album covers with drag, auto-drift, a random album roulette and a search field that looks across all connected sources.
@@ -119,11 +136,13 @@ npm run dev
 
 ## Online sources
 
-- **Yandex Music.** Sign in with the confirmation code or paste an OAuth token in the Sources window. Tracks outside the subscription play as 30-second previews. The token helper is linked in the app.
-- **YouTube Music.** Searches songs and albums in the YouTube Music catalog. Requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows) or `VINYL_YTDLP_PATH`. Sign-in loads liked music and playlists.
-- **Spotify.** Sign in through the Spotify page in a separate window. Playback uses the official preview stream, then looks for the full track in other connected sources.
-- **SoundCloud.** Works without sign-in. Sign-in loads likes and playlists. Progressive streams play directly; HLS streams use `ffmpeg`. Windows builds bundle it. On Linux install `ffmpeg` or set `VINYL_FFMPEG_PATH`.
-- **VK Music.** Sign in through the VK desktop login window, including QR sign-in. Loads your music, playlists and recent tracks.
+Every source plays full tracks without a subscription.
+
+- **Yandex Music.** Sign in with the confirmation code or paste an OAuth token in the Sources window. Plays full tracks. The token helper is linked in the app.
+- **YouTube Music.** Searches songs and albums in the YouTube Music catalog and plays full tracks. Requires `yt-dlp` on `PATH` (`yt-dlp.exe` on Windows) or `VINYL_YTDLP_PATH`. Sign-in loads liked music and playlists.
+- **Spotify.** Sign in through the Spotify page in a separate window. Plays full tracks and checks your other connected sources when Spotify does not provide one.
+- **SoundCloud.** Works without sign-in and plays full tracks. Sign-in loads likes and playlists. Progressive streams play directly; HLS streams use `ffmpeg`. Windows builds bundle it. On Linux install `ffmpeg` or set `VINYL_FFMPEG_PATH`.
+- **VK Music.** Sign in through the VK desktop login window, including QR sign-in. Loads your music, playlists and recent tracks. Plays full tracks.
 - **Custom source.** Subsonic/Navidrome (OpenSubsonic) or a JSON API with `/albums`, `/playlists`, `/search?q=`, `/stream/:id` and optional `/lyrics/:id`.
 
 ## Local files
