@@ -440,13 +440,8 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
     }, [focusIdx, lyrics, trackKey])
 
     if (lyrics.length === 0) {
-      return (
-        <div className="collage-spotlight-lyrics empty">
-          <div className="collage-lyric-placeholder">
-            <span>{hasTrack ? __t("Pure music / No synchronized lyrics yet") : __t("Click to preview the album in the center · Double-click to enter song selection")}</span>
-          </div>
-        </div>
-      )
+      // No synchronized lyrics: keep the layout spacer, but do not show any placeholder text.
+      return <div className="collage-spotlight-lyrics empty" aria-hidden="true" />
     }
 
     return (
