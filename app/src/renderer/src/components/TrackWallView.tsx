@@ -489,8 +489,6 @@ interface TrackWallViewProps {
 
 export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }) => {
   const activeSource = useAppStore((s) => s.activeSource)
-  const spaceShelf = useAppStore((s) => s.spaces[s.activeSource]?.shelf)
-  const openAlbum = useAppStore((s) => s.openAlbum)
   const sourceWallTracks = useAppStore((s) => s.wallTracksBySource[s.activeSource])
   const loadingWall = useAppStore((s) => Boolean(s.wallTracksLoadingBySource[s.activeSource]))
   const loadWallTracks = useAppStore((s) => s.loadWallTracks)
@@ -516,7 +514,7 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   const [isShuffling, setIsShuffling] = useState(false)
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [conveyorItems, setConveyorItems] = useState<Album[]>([])
+  const [conveyorItems, setConveyorItems] = useState<Track[]>([])
   const [conveyorWinnerIdx, setConveyorWinnerIdx] = useState(23)
   const [spinGeneration, setSpinGeneration] = useState(0)
   const lastPickedIdRef = useRef<string | null>(null)
@@ -577,14 +575,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     if (!isVisible) return
     void loadWallTracks(activeSource, false)
   }, [isVisible, activeSource, loadWallTracks])
-
-  const wallAlbums = useMemo(() => {
-    if (!spaceShelf) return [] as Album[]
-    return [...spaceShelf.visibleAlbums, ...spaceShelf.hiddenAlbums].filter((alb) => {
-      const t = (alb.title ?? '').trim().toLowerCase()
-      return Boolean(t) && t !== 'unknown album' && t !== 'неизвестный альбом' && t !== 'unknown'
-    })
-  }, [spaceShelf])
 
   const wallTrackList = useMemo(() => {
     const map = new Map<string, Track>()
@@ -1212,6 +1202,32 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
     }
   }, [searchQuery, isVisible])
 
+  // Own-wall matches always come first in the top-right search (even if the
+  // provider's global search returns dozens of other versions of the same meme).
+  const localSearchResults = useMemo(() => {
+    const q = searchQuery.trim()
+    if (q.length < 2) return [] as Track[]
+    const found: Array<{ t: Track; score: number; title: string }> = []
+    for (const t of orderedTracks) {
+      const res = matchesQuery(normalizeSearch(`${t.title} ${t.artist} ${t.albumTitle}`), q)
+      if (res.ok) found.push({ t, score: res.score, title: t.title })
+    }
+    found.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'ru'))
+    return found.map((f) => f.t)
+  }, [searchQuery, orderedTracks])
+  const displaySearchResults = useMemo(() => {
+    const out: Track[] = []
+    const seen = new Set<string>()
+    for (const t of [...localSearchResults, ...searchResults]) {
+      const k = favoriteTrackKey(t)
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(t)
+      if (out.length >= 40) break
+    }
+    return out
+  }, [localSearchResults, searchResults])
+
   const handleShuffleWall = () => {
     manualInteractUntilRef.current = performance.now() + 1000
     setLayoutSeed((s) => s + 1)
@@ -1228,25 +1244,28 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
   }, [])
 
   const triggerRandomPick = useCallback(async () => {
-    if (wallAlbums.length === 0 || pickerLoading) return
+    const pool = orderedTracksRef.current
+    if (pool.length === 0 || pickerLoading) return
     setSearchOpen(false)
     setPickerLoading(true)
     const TOTAL_STRIP = 28
     const WIN_INDEX = 23
     const winnerPool =
-      wallAlbums.length > 1 && lastPickedIdRef.current
-        ? wallAlbums.filter((a) => a.id !== lastPickedIdRef.current)
-        : wallAlbums
+      pool.length > 1 && lastPickedIdRef.current
+        ? pool.filter((t) => favoriteTrackKey(t) !== lastPickedIdRef.current)
+        : pool
     const winner = winnerPool[Math.floor(Math.random() * winnerPool.length)]
-    lastPickedIdRef.current = winner.id
-    const shuffled = [...wallAlbums].filter((a) => a.id !== winner.id)
+    lastPickedIdRef.current = favoriteTrackKey(winner)
+    const shuffled = pool.filter(
+      (t) => !(t.source === winner.source && t.id === winner.id)
+    )
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       const tmp = shuffled[i]
       shuffled[i] = shuffled[j]
       shuffled[j] = tmp
     }
-    const strip: Album[] = []
+    const strip: Track[] = []
     let fillerCursor = 0
     for (let i = 0; i < TOTAL_STRIP; i++) {
       if (i === WIN_INDEX || shuffled.length === 0) strip.push(winner)
@@ -1255,35 +1274,33 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
         fillerCursor++
       }
     }
-    const uniqueUrls = Array.from(new Set(strip.map((a) => a.coverUrl).filter(Boolean)))
+    const uniqueUrls = Array.from(new Set(strip.map((t) => t.coverUrl).filter(Boolean) as string[]))
     await Promise.all(uniqueUrls.map((u) => preloadImageUrl(u, 650)))
     setPickerLoading(false)
     setConveyorItems(strip)
     setConveyorWinnerIdx(WIN_INDEX)
     setSpinGeneration((g) => g + 1)
     setPickerOpen(true)
-  }, [wallAlbums, pickerLoading])
+  }, [pickerLoading])
 
-  const openAlbumFromRoulette = useCallback(
-    (album: Album, el: HTMLElement | null) => {
+  const playTrackFromRoulette = useCallback(
+    (track: Track) => {
       closePickerModal()
-      const rect = el?.getBoundingClientRect()
-      void openAlbum(
-        album,
-        rect
-          ? {
-              rect: {
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height,
-                mode: 'collage'
-              }
-            }
-          : undefined
+      const list = orderedTracksRef.current
+      const idx = Math.max(
+        0,
+        list.findIndex((t) => t.source === track.source && t.id === track.id)
       )
+      setQuery('')
+      setSearchOpen(false)
+      const cur = useAppStore.getState().currentTrack
+      if (cur && cur.id === track.id && cur.source === track.source) {
+        void togglePlayPause()
+        return
+      }
+      void playTrackList(list, idx, false)
     },
-    [closePickerModal, openAlbum]
+    [closePickerModal, playTrackList, togglePlayPause]
   )
 
   const handleMiniCardClick = () => {
@@ -1339,10 +1356,10 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
                 if (searchQuery) setSearchQuery('')
                 else setSearchOpen(false)
                 ;(e.currentTarget as HTMLInputElement).blur()
-              } else if (e.key === 'Enter' && searchResults.length > 0) {
+              } else if (e.key === 'Enter' && displaySearchResults.length > 0) {
                 e.preventDefault()
                 e.stopPropagation()
-                void playTrackList([searchResults[0]], 0, false)
+                void playTrackList([displaySearchResults[0]], 0, false)
               }
             }}
           />
@@ -1366,23 +1383,23 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
           type="button"
           className={`collage-random-btn ${pickerLoading ? 'spinning' : ''}`}
           onClick={() => void triggerRandomPick()}
-          disabled={pickerLoading || wallAlbums.length === 0}
-          title={__t("Pick an album at random")}
+          disabled={pickerLoading || orderedTracks.length === 0}
+          title={__t("Pick a random track")}
         >
           {pickerLoading ? <Loader2 size={15} /> : <Dices size={15} />}
-          <span>{pickerLoading ? __t("In preparation...") : __t("Pick one at random")}</span>
+          <span>{pickerLoading ? __t("In preparation...") : __t("Random track")}</span>
         </button>
 
         {searchOpen && searchQuery.trim().length >= 2 && (
           <div className="collage-search-dropdown track-wall-search-dropdown">
-            {searchingRemote && searchResults.length === 0 ? (
+            {searchingRemote && displaySearchResults.length === 0 ? (
               <div className="collage-search-empty">
                 <Loader2 size={14} className="spin-icon" /> {__t("Searching music...")}
               </div>
-            ) : searchResults.length === 0 ? (
+            ) : displaySearchResults.length === 0 ? (
               <div className="collage-search-empty">{__t("Nothing found")}</div>
             ) : (
-              searchResults.map((t) => (
+              displaySearchResults.map((t) => (
                 <div
                   key={favoriteTrackKey(t)}
                   className="collage-search-item track-wall-search-item"
@@ -1581,9 +1598,11 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
           winnerIndex={conveyorWinnerIdx}
           spinGeneration={spinGeneration}
           loading={pickerLoading}
+          kind="track"
+          enterLabel={__t("Play track")}
           onClose={closePickerModal}
           onRespin={() => void triggerRandomPick()}
-          onEnterAlbum={(alb, el) => openAlbumFromRoulette(alb, el)}
+          onEnterItem={(item) => playTrackFromRoulette(item as Track)}
         />
       )}
     </section>

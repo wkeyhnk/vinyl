@@ -614,6 +614,7 @@ export interface DesktopLyricsSnapshot {
   streamOffsetSec: number
   palette: PaletteTheme
   settings: DesktopLyricsSettings
+  masterShowTranslation?: boolean
   lyricSyncOffsetSec?: number
 }
 

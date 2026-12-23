@@ -162,10 +162,12 @@ export const DesktopLyricsWidget: React.FC = () => {
   }
 
   const showControls = !locked && hovering
+  const translationAllowed =
+    settings.showTranslation && snapshot.masterShowTranslation !== false
   const activeTranslation =
-    activeLine && settings.showTranslation ? getVisibleTranslation(activeLine) : undefined
+    activeLine && translationAllowed ? getVisibleTranslation(activeLine) : undefined
   const previewTranslation =
-    previewLine && settings.showTranslation ? getVisibleTranslation(previewLine) : undefined
+    previewLine && translationAllowed ? getVisibleTranslation(previewLine) : undefined
   const nextLinePreview = activeLine && nextLine ? nextLine : null
   const isPreviewing = !activeLine && Boolean(previewLine?.text?.trim())
   const displayPrimaryText =

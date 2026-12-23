@@ -385,6 +385,7 @@ interface CollageLyricsStageProps {
 
 const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
   ({ trackKey, lyrics, smoothTime, duration, hasTrack, palette }) => {
+    const showLyricTranslation = useAppStore((s) => s.settings.showLyricTranslation !== false)
     const viewportRef = useRef<HTMLDivElement | null>(null)
     const trackRef = useRef<HTMLDivElement | null>(null)
     const lineRefs = useRef<Array<HTMLDivElement | null>>([])
@@ -499,7 +500,7 @@ const CollageLyricsStage: React.FC<CollageLyricsStageProps> = React.memo(
                   </div>
 
                   {(() => {
-                    const translation = getVisibleTranslation(line)
+                    const translation = showLyricTranslation ? getVisibleTranslation(line) : undefined
                     return translation ? (
                       <div className={`collage-lyric-trans ${isActive ? 'visible' : ''}`}>
                         {translation}
@@ -1116,13 +1117,15 @@ const CollageMacroBlock: React.FC<CollageMacroBlockProps> = React.memo(
 
 /* ---- Endless Linear 3D Cover-Flow Random Picker (Razor-Sharp HD, Never Forms a Circle!) ---- */
 interface EndlessCoverFlowPickerProps {
-  items: Album[]
+  items: Array<Album | Track>
   winnerIndex: number
   spinGeneration: number
   loading: boolean
+  kind?: 'album' | 'track'
+  enterLabel?: string
   onClose: () => void
   onRespin: () => void
-  onEnterAlbum: (album: Album, el: HTMLElement | null) => void
+  onEnterItem: (item: Album | Track, el: HTMLElement | null) => void
 }
 
 export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
@@ -1130,9 +1133,11 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
   winnerIndex,
   spinGeneration,
   loading,
+  kind = 'album',
+  enterLabel,
   onClose,
   onRespin,
-  onEnterAlbum
+  onEnterItem
 }) => {
   const [scrollPos, setScrollPos] = useState(0)
   const [locked, setLocked] = useState(false)
@@ -1168,7 +1173,7 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
     return () => window.cancelAnimationFrame(rafId)
   }, [winnerIndex, spinGeneration])
 
-  const winningAlbum = items[winnerIndex] ?? null
+  const winningItem = items[winnerIndex] ?? null
 
   return (
     <div className="collage-roulette-modal collage-interactive-ctrl" onClick={onClose}>
@@ -1177,7 +1182,11 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
           <div className="collage-roulette-pill">
             <Sparkles size={13} className={locked ? '' : 'collage-roulette-sparkle'} />
             <span>
-              {locked ? __t("This album was selected for you · Click on the cover to enter the album") : __t("Endless record streaming shuttle selection...")}
+              {locked
+                ? kind === 'track'
+                  ? __t("This track was selected for you · Click the card to play")
+                  : __t("This album was selected for you · Click on the cover to enter the album")
+                : __t("Endless record streaming shuttle selection...")}
             </span>
           </div>
           <button className="collage-roulette-close" onClick={onClose} title={__t("close")}>
@@ -1187,7 +1196,7 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
 
         {/* Endless Horizontal 3D Linear Cover-Flow Stream (1:1 Native HD Resolution, Zero Blur!) */}
         <div className="collage-conveyor-viewport">
-          {items.map((alb, idx) => {
+          {items.map((item, idx) => {
             const d = idx - scrollPos
             const absD = Math.abs(d)
             if (absD > 3.9) return null
@@ -1201,7 +1210,7 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
                 ? Math.max(0.14, 0.42 - absD * 0.1)
                 : Math.max(0, 1 - absD * 0.24)
             const zIndex = Math.round(50 - absD * 10)
-            const crispUrl = resolveCrispCoverUrl(alb.coverUrl)
+            const crispUrl = resolveCrispCoverUrl(item.coverUrl)
 
             return (
               <button
@@ -1214,12 +1223,18 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
                   zIndex
                 }}
                 onClick={(ev) => {
-                  if (!isWinnerCard || !winningAlbum) return
-                  onEnterAlbum(winningAlbum, ev.currentTarget)
+                  if (!isWinnerCard || !winningItem) return
+                  onEnterItem(winningItem, ev.currentTarget)
                 }}
-                title={isWinnerCard ? __t("Satisfied? Click to go directly to this album") : alb.title}
+                title={
+                  isWinnerCard
+                    ? kind === 'track'
+                      ? __t("Play this track")
+                      : __t("Satisfied? Click to go directly to this album")
+                    : item.title
+                }
               >
-                <CoverArt src={crispUrl} alt={alb.title} eager />
+                <CoverArt src={crispUrl} alt={item.title} eager />
               </button>
             )
           })}
@@ -1227,17 +1242,17 @@ export const EndlessCoverFlowPicker: React.FC<EndlessCoverFlowPickerProps> = ({
 
         {/* Winning Album Info + Re-pick / Enter Actions */}
         <div className={`collage-roulette-footer ${locked ? 'visible' : ''}`}>
-          {winningAlbum && (
+          {winningItem && (
             <>
-              <div className="collage-roulette-title">{winningAlbum.title}</div>
-              <div className="collage-roulette-artist">{winningAlbum.artist}</div>
+              <div className="collage-roulette-title">{winningItem.title}</div>
+              <div className="collage-roulette-artist">{winningItem.artist}</div>
               <div className="collage-roulette-actions">
                 <button
                   className="collage-picked-btn primary"
-                  onClick={() => onEnterAlbum(winningAlbum, winnerCardRef.current)}
+                  onClick={() => onEnterItem(winningItem, winnerCardRef.current)}
                 >
                   <Play size={13} fill="currentColor" />
-                  <span>{__t("into this album")}</span>
+                  <span>{enterLabel ?? __t("into this album")}</span>
                 </button>
                 <button
                   className="collage-picked-btn"
@@ -2637,9 +2652,9 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
           loading={pickerLoading}
           onClose={closePickerModal}
           onRespin={() => void triggerRandomPick()}
-          onEnterAlbum={(alb, el) => {
+          onEnterItem={(item, el) => {
             closePickerModal()
-            openAlbumWithAnim(alb, el)
+            openAlbumWithAnim(item as Album, el)
           }}
         />
       )}

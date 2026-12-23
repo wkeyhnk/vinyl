@@ -774,7 +774,8 @@ function syncDesktopLyricsSnapshot(state: AppState, force = false): void {
     streamOffsetSec: state.streamOffsetSec,
     lyricSyncOffsetSec: state.settings.lyricSyncOffsetSec || 0,
     palette: state.playerPalette,
-    settings: state.settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS
+    settings: state.settings.desktopLyrics ?? DEFAULT_DESKTOP_LYRICS,
+    masterShowTranslation: state.settings.showLyricTranslation !== false
   })
 }
 
@@ -4747,6 +4748,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     audioEngine?.updateSfxSettings(saved.sfx)
     if (saved.audioDsp) {
       audioEngine?.updateDspSettings(saved.audioDsp)
+    }
+    if (partial.showLyricTranslation !== undefined) {
+      // Refresh current lyrics so enabling the master switch immediately fetches translations.
+      const cur = get().currentTrack
+      if (cur) {
+        void window.vinylAPI
+          .getLyrics(cur, false)
+          .then((res) => {
+            const now = get().currentTrack
+            if (now && now.id === cur.id && now.source === cur.source && Array.isArray(res?.lines)) {
+              set({ lyrics: res.lines })
+            }
+          })
+          .catch(() => {})
+      }
     }
     set((s) => ({
       settings: {

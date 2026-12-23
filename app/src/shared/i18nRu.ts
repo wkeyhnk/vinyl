@@ -1310,4 +1310,7 @@ export const RU_TRANSLATIONS: Record<string, string> = {
  "Double-click the card or press play to start this track": "Дважды нажмите на карточку или нажмите кнопку воспроизведения, чтобы включить трек",
  "Enter — open · Tab — next · Esc — clear": "Enter — открыть · Tab — следующий · Esc — сбросить",
  "Volume": "Громкость",
+ "Play track": "Включить трек",
+ "Play this track": "Включить этот трек",
+ "This track was selected for you · Click the card to play": "Этот трек выбран для тебя · Нажми на карточку, чтобы включить",
 }

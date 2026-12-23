@@ -1777,6 +1777,17 @@ export function registerIpcHandlers(deps: {
       base = await resolveSyncedLyrics(track)
     }
     base = sanitizeLyricResult(base, track)
+    const translationEnabled = db.getSettings().showLyricTranslation !== false
+    if (!translationEnabled) {
+      // Master switch is off: never run auto-translation, never leak cached translation lines.
+      return sanitizeLyricResult(
+        {
+          ...base,
+          lines: base.lines.map((line) => ({ ...line, translation: undefined }))
+        },
+        track
+      )
+    }
     if (isLocal) {
       const ruMap = loadRuLinesMapForFile(track.filePath)
       if (ruMap) {
