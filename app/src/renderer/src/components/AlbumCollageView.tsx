@@ -20,6 +20,8 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Volume2,
+  VolumeX,
   X
 } from 'lucide-react'
 import {
@@ -555,6 +557,12 @@ export const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
     const lyrics = useAppStore((s) => s.lyrics)
     const shuffle = useAppStore((s) => s.shuffle)
     const repeatMode = useAppStore((s) => s.repeatMode)
+    const volume = useAppStore((s) => s.volume)
+    const setVolume = useAppStore((s) => s.setVolume)
+    const lastNonZeroVolumeRef = useRef(volume > 0 ? volume : 0.4)
+    useEffect(() => {
+      if (volume > 0) lastNonZeroVolumeRef.current = volume
+    }, [volume])
 
     const openAlbum = useAppStore((s) => s.openAlbum)
     const openPlayerView = useAppStore((s) => s.openPlayerView)
@@ -837,6 +845,31 @@ export const HeroSpotlightTile: React.FC<HeroSpotlightTileProps> = React.memo(
               >
                 {repeatMode === 'one' ? <Repeat1 size={13} /> : <Repeat size={13} />}
               </button>
+            </div>
+
+            <div className="collage-volume-row">
+              <button
+                type="button"
+                className="collage-volume-icon-btn"
+                onClick={() => setVolume(volume > 0 ? 0 : lastNonZeroVolumeRef.current || 0.4)}
+                title={volume === 0 ? __t("Restore volume") : __t("Mute")}
+                aria-label={volume === 0 ? __t("Restore volume") : __t("Mute")}
+              >
+                {volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={volume}
+                onChange={(e) => setVolume(Number(e.target.value))}
+                className="collage-volume-slider"
+                style={{ '--vol': `${Math.round(volume * 100)}%` } as React.CSSProperties}
+                title={__tTpl("Volume: {0}%", [Math.round(volume * 100)])}
+                aria-label={__t("Volume")}
+              />
+              <span className="collage-volume-value">{Math.round(volume * 100)}%</span>
             </div>
 
             <div className="collage-spotlight-time">

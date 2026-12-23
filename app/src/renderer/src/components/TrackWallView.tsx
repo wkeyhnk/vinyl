@@ -1436,14 +1436,6 @@ export const TrackWallView: React.FC<TrackWallViewProps> = ({ isVisible = true }
         </div>
       )}
 
-      {!hudHasQuery && orderedTracks.length > 0 && (
-        <div className="track-wall-hint">
-          <span>{__t("Start typing to find a song on the wall")}</span>
-          <span className="track-wall-hint-dot" />
-          <span>{__t("Drag to move around")}</span>
-        </div>
-      )}
-
       {orderedTracks.length === 0 ? (
         <div className="collage-empty">
           {loadingAll ? (
