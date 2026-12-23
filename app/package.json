@@ -1,7 +1,7 @@
 {
   "name": "vinyl-player",
-  "version": "1.1.6",
-  "description": "Immersive desktop vinyl music player for local library, Yandex Music, YouTube, Spotify, SoundCloud and custom sources",
+  "version": "1.2.0",
+  "description": "Desktop music player for local files and online sources, with synced lyrics, album wall and track wall.",
   "main": "./out/main/index.js",
   "author": "Vinyl contributors",
   "license": "MIT",
@@ -36,5 +36,5 @@
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
-  "homepage": "https://github.com/vinyl-player/vinyl"
+  "homepage": "https://github.com/wkeyhnk/vinyl"
 }
